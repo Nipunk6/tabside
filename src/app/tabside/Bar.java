@@ -37,7 +37,8 @@ final class Bar extends LinearLayout {
         add("all", "All", "KeyA", "meta"); add("delete", "Delete", "Backspace"); add("save", "Save", "KeyS", "meta");
         add("escape", "Esc", "Escape"); add("enter", "Enter", "Enter"); add("back", "Back", "ArrowLeft"); add("next", "Next", "ArrowRight");
         add("zoomin", "Zoom +", "Equal", "meta"); add("zoomout", "Zoom −", "Minus", "meta"); add("fit", "Fit", "Digit0", "meta");
-        add("mission", "Mission", "ArrowUp", "ctrl"); add("windows", "Windows", "ArrowDown", "ctrl");
+        add("mission", "Mission", "w:up"); add("windows", "Windows", "w:down"); add("desktop", "Desktop", "w:desktop"); add("apps", "Apps", "w:apps");
+        add("notes", "Notices", "w:notes"); add("pageback", "◀ Page", "w:back"); add("pagenext", "Page ▶", "w:forward");
         add("spaceleft", "◀ Space", "ArrowLeft", "ctrl"); add("spaceright", "Space ▶", "ArrowRight", "ctrl");
         add("shift", "Shift", "ShiftLeft", "hold"); add("alt", "Option", "AltLeft", "hold"); add("meta", "Cmd", "MetaLeft", "hold");
         add("ctrl", "Control", "ControlLeft", "hold"); add("space", "Pan", "Space", "hold");
@@ -68,6 +69,8 @@ final class Bar extends LinearLayout {
     }
 
     private void key(String id, boolean down) {
+        String code = ACTIONS.get(id)[1];
+        if (code.startsWith("w:")) { if (down) out.send(Json.of("t", "w", "d", code.substring(2))); return; }       // a trackpad gesture, not a key
         out.send(Json.of("t", "k", "code", ACTIONS.get(id)[1], "down", down, "meta", has(id, "meta"), "shift", has(id, "shift"), "ctrl", has(id, "ctrl")));
     }
 

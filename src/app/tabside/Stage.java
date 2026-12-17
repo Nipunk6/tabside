@@ -52,8 +52,11 @@ final class Stage extends View {
     /** Asks Android to leave swipes from the edges to us, such as going back. */
     @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
         super.onLayout(changed, l, t, r, b);
-        setSystemGestureExclusionRects(Collections.singletonList(new Rect(0, 0, r - l, b - t)));
+        setSystemGestureExclusionRects(edges ? Collections.singletonList(new Rect(0, 0, r - l, b - t)) : Collections.emptyList());
     }
+
+    private boolean edges = true;
+    void keepEdges(boolean on) { edges = on; requestLayout(); }
 
     private static boolean isPen(int tool) { return tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER; }
 

@@ -10,7 +10,9 @@ import java.util.Map;
  *
  * One finger: tap clicks. Drag scrolls, with momentum, unless it starts on something made for dragging
  * (the Mac is asked what is there). Touch and hold, then move: drag anything. Hold still: right click.
- * Two fingers: scroll, pinch, tap for right click. Three or four: switch spaces, Mission Control, app windows.
+ * Two fingers: scroll, pinch, tap for right click; from the right edge Notification Centre, from the left edge a page back.
+ * Three or four: switch spaces, Mission Control, app windows. Four or five: pinch for Apps, spread for the desktop.
+ * As a trackpad, one finger moves the pointer instead, which suits small screens.
  */
 final class Gestures {
     interface Host {
@@ -25,12 +27,14 @@ final class Gestures {
         void stolen(int fingers);
         /** The pen's button switched the eraser or panning on or off for the strokes to come. */
         void penMode(int what, boolean on);
+        /** The pointer moved, as a fraction of the picture. Only when used as a trackpad. */
+        void pointer(double x, double y);
     }
     interface Frame { void at(double ms); }
 
     static final int RIGHT_CLICK = 0, ERASE = 1, PAN = 2;
 
-    private static final float SLOP = 9, DOUBLE_PX = 36, PINCH = 14, SWIPE = 22;
+    private static final float SLOP = 9, DOUBLE_PX = 36, PINCH = 14, SWIPE = 22, EDGE = 36, GRAB = 0.18f;
     private static final int HOLD = 380, MENU = 900, DOUBLE = 400;
     private static final double DECAY = 0.002;
 
@@ -39,7 +43,10 @@ final class Gestures {
 
     private final Host host;
     float left, top, width = 1, height = 1;             // where the picture is
+    float screen;                                       // how wide the screen is
     boolean mouseMode;                                  // one finger always drags
+    boolean pad;                                        // one finger moves the pointer, as on a trackpad
+    boolean many = true;                                // three fingers and more are for the Mac, not the tablet
     int penButton = RIGHT_CLICK;
     float lastY = 0.5f;                                 // last touched height, 0..1
 
@@ -54,6 +61,10 @@ final class Gestures {
     private Object hold;
     private float twoX, twoY, twoD, zoomFrom, zoomTo;
     private P three;
+    private float threeSize;
+    private int edge;
+    private double spotX = 0.5, spotY = 0.5, padAt;
+    private P padFrom;
     private boolean zoomQueued;
 
     Gestures(Host h) { host = h; }
@@ -62,6 +73,29 @@ final class Gestures {
     private double fx(float x) { return frac((x - left) / width); }
     private double fy(float y) { return frac((y - top) / height); }
     private void send(Object... kv) { host.send(Json.of(kv)); }
+
+    /** Adds where a finger acts: under it, or wherever the pointer is when used as a trackpad. */
+    private Map<String, Object> act(float x, float y, Object... kv) {
+        Map<String, Object> m = Json.of(kv);
+        m.put("x", pad ? spotX : fx(x));
+        m.put("y", pad ? spotY : fy(y));
+        if (pad) m.put("ms", 1);
+        return m;
+    }
+
+    double spotX() { return spotX; }
+    double spotY() { return spotY; }
+
+    private void movePad(P p, double at) {
+        float dx = p.x - padFrom.x, dy = p.y - padFrom.y;
+        double gain = 1 + Math.min(2.5, dist(dx, dy) / Math.max(1, at - padAt) * 1.4);       // slow is exact, fast goes far
+        padFrom = new P(p.x, p.y);
+        padAt = at;
+        spotX = frac(spotX + dx * gain / width);
+        spotY = frac(spotY + dy * gain / height);
+        lastY = (float) spotY;
+        host.pointer(spotX, spotY);
+    }
     private static double dist(double x, double y) { return Math.hypot(x, y); }
 
     // ---------- moves: at most one per screen refresh ----------
@@ -95,8 +129,8 @@ final class Gestures {
         fingers.put(pointer, new P(x, y));
         int n = fingers.size();
         if (n == 1) begin(x, y, at);
-        else if (n == 2 && (state.equals("pending") || state.equals("caught") || state.equals("scroll"))) beginTwo();
-        else if (n > 3 && state.equals("three") && three != null) three = middle();
+        else if (n == 2 && (state.equals("pending") || state.equals("caught") || state.equals("scroll") || state.equals("pad"))) beginTwo();
+        else if (n > 3 && state.equals("three") && three != null) { three = middle(); threeSize = size(three); }
         else if (n == 3 && state.startsWith("two") && (state.equals("two") || at - startAt < 250)) beginThree();
     }
 
@@ -119,15 +153,15 @@ final class Gestures {
         host.spot(0, 0, 0);
         String s = state;
         state = "idle";
-        if (s.equals("drag")) { flush(); send("t", "u", "x", fx(x), "y", fy(y), "b", 0, "n", dragN); }
+        if (s.equals("drag")) { flush(); host.send(act(x, y, "t", "u", "b", 0, "n", dragN)); }
         else if (s.equals("scroll") || s.equals("two-scroll")) glide(at, cancelled);
         else if (s.equals("two-pinch")) send("t", "z", "p", "e", "k", 0);
         else if (cancelled) return;
         else if (s.equals("pending")) {
             countTap(startX, startY, at);
-            send("t", "c", "x", fx(tapX), "y", fy(tapY), "b", 0, "n", tapN, "i", id);
+            host.send(act(tapX, tapY, "t", "c", "b", 0, "n", tapN, "i", id));
         } else if (s.equals("armed")) { menu(); state = "idle"; }
-        else if (s.equals("two") && at - startAt < 400) send("t", "c", "x", fx(twoX), "y", fy(twoY), "b", 1, "n", 1);
+        else if (s.equals("two") && at - startAt < 400) host.send(act(twoX, twoY, "t", "c", "b", 1, "n", 1));
     }
 
     private void begin(float x, float y, double at) {
@@ -139,13 +173,17 @@ final class Gestures {
         state = caught ? "caught" : "pending";
         handle = null;
         host.cancel(hold);
+        padFrom = new P(x, y);
+        padAt = at;
         if (caught) return;
-        host.spot(x, y, 1);
-        send("t", "p", "x", fx(x), "y", fy(y), "i", ++id);
+        if (!pad) {
+            host.spot(x, y, 1);
+            send("t", "p", "x", fx(x), "y", fy(y), "i", ++id);
+        }
         hold = host.later(() -> {
             if (!state.equals("pending")) return;
             state = "armed";
-            host.spot(startX, startY, 2);
+            if (!pad) host.spot(startX, startY, 2);
             hold = host.later(() -> { if (state.equals("armed")) menu(); }, MENU - HOLD);
         }, HOLD);
     }
@@ -153,7 +191,7 @@ final class Gestures {
     private void menu() {
         state = "spent";
         host.spot(0, 0, 0);
-        send("t", "c", "x", fx(startX), "y", fy(startY), "b", 1, "n", 1, "i", id);
+        host.send(act(startX, startY, "t", "c", "b", 1, "n", 1, "i", id));
     }
 
     /** The Mac's answer: is this spot made for dragging? */
@@ -168,16 +206,17 @@ final class Gestures {
 
     private void beginDrag() {
         state = "drag";
-        dragN = again() ? Math.min(3, tapN + 1) : 1;
+        dragN = again() && !pad ? Math.min(3, tapN + 1) : 1;
         host.spot(0, 0, 0);
-        send("t", "d", "x", fx(startX), "y", fy(startY), "b", 0, "n", dragN);
+        host.send(act(startX, startY, "t", "d", "b", 0, "n", dragN));
     }
 
     private void moveOne(P p, double at) {
         float dx = p.x - startX, dy = p.y - startY;
         if (dist(dx, dy) > SLOP && (state.equals("pending") || state.equals("armed") || state.equals("caught"))) {
             host.cancel(hold);
-            if (state.equals("armed") || (state.equals("pending") && (mouseMode || Boolean.TRUE.equals(handle) || again()))) beginDrag();
+            if (pad && !state.equals("armed") && !again()) state = "pad";
+            else if (state.equals("armed") || (state.equals("pending") && (mouseMode || Boolean.TRUE.equals(handle) || again()))) beginDrag();
             else {
                 state = "scroll";
                 host.spot(0, 0, 0);
@@ -185,6 +224,7 @@ final class Gestures {
                 beginScroll(startX, startY, p.x, p.y, at);
             }
         }
+        if (pad && (state.equals("pad") || state.equals("drag"))) { movePad(p, at); later("t", state.equals("pad") ? "m" : "g", "ms", 1, "x", spotX, "y", spotY, "b", 0); return; }
         if (state.equals("drag")) later("t", "g", "x", fx(p.x), "y", fy(p.y), "b", 0);
         else if (state.equals("scroll")) scrollTo(p.x, p.y, at);
     }
@@ -202,17 +242,25 @@ final class Gestures {
         float[] c = spread();
         twoX = c[0]; twoY = c[1]; twoD = c[2];
         state = "two";
+        float low = Float.MAX_VALUE, high = 0, all = screen > 0 ? screen : 2 * left + width;
+        for (P p : fingers.values()) { low = Math.min(low, p.x); high = Math.max(high, p.x); }
+        edge = high > all - EDGE && low > all - 220 ? -1 : low < EDGE && high < 220 ? 1 : 0;
     }
 
     private void moveTwo(double at) {
         if (fingers.size() < 2) return;
         float[] c = spread();
         if (state.equals("two")) {
+            float in = (c[0] - twoX) * edge;
+            if (edge != 0 && in > 4 && in > 1.5 * Math.abs(c[1] - twoY)) {
+                if (in > 30) { state = "three"; three = null; send("t", "w", "d", edge < 0 ? "notes" : "back"); }
+                return;
+            }
             double moved = dist(c[0] - twoX, c[1] - twoY), pinched = Math.abs(c[2] - twoD);
             if (pinched > PINCH && pinched > moved * 1.3) {
                 state = "two-pinch";
                 zoomFrom = c[2];
-                send("t", "m", "x", fx(twoX), "y", fy(twoY));
+                host.send(act(twoX, twoY, "t", "m"));
                 send("t", "z", "p", "b", "k", 0);
             } else if (moved > SLOP) {
                 state = "two-scroll";
@@ -242,13 +290,25 @@ final class Gestures {
         if (state.equals("two-scroll")) endScroll();
         if (state.equals("two-pinch")) send("t", "z", "p", "e", "k", 0);
         state = "three";
-        three = middle();
+        three = many ? middle() : null;
+        threeSize = many ? size(three) : 0;
+    }
+
+    /** How far the fingers are from their middle. */
+    private float size(P m) {
+        float s = 0;
+        for (P p : fingers.values()) s += dist(p.x - m.x, p.y - m.y);
+        return s / fingers.size();
     }
 
     private void moveThree() {
         if (three == null || fingers.size() < 3) return;
         P m = middle();
-        if (Math.max(Math.abs(m.x - three.x), Math.abs(m.y - three.y)) >= SWIPE) swipe(m);
+        float far = Math.max(Math.abs(m.x - three.x), Math.abs(m.y - three.y)), grown = size(m) - threeSize;
+        // Four or five fingers closing or opening. Judged first, as the middle of a pinching hand drifts too.
+        boolean grab = fingers.size() > 3 && Math.abs(grown) > far * 0.7;
+        if (grab && Math.abs(grown) > Math.max(16, GRAB * threeSize)) { three = null; send("t", "w", "d", grown < 0 ? "apps" : "desktop"); return; }
+        if (far >= SWIPE && !grab) swipe(m);
     }
 
     private void swipe(P m) {
@@ -263,7 +323,7 @@ final class Gestures {
      */
     void taken() {
         int n = fingers.size();
-        if (n >= 3 && (state.equals("three") || state.startsWith("two"))) {
+        if (many && n >= 3 && (state.equals("three") || state.startsWith("two"))) {
             if (state.equals("three") && three != null) {
                 P m = middle();
                 if (Math.max(Math.abs(m.x - three.x), Math.abs(m.y - three.y)) > 4) swipe(m);
@@ -286,7 +346,7 @@ final class Gestures {
         scrollBegan = System.nanoTime() / 1e6;
         trail.clear();
         trail.add(new Trail(nowX, nowY, at));           // start from here, so the page does not jump
-        send("t", "m", "x", fx(x), "y", fy(y));
+        host.send(act(x, y, "t", "m"));
         send("t", "s", "p", "b", "dx", 0, "dy", 0);
         scrolling = true;
     }
@@ -357,7 +417,7 @@ final class Gestures {
         if (state.equals("drag")) {
             flush();
             P p = fingers.isEmpty() ? new P(startX, startY) : fingers.values().iterator().next();
-            send("t", "u", "x", fx(p.x), "y", fy(p.y), "b", 0, "n", 1);
+            host.send(act(p.x, p.y, "t", "u", "b", 0, "n", 1));
         }
         if (state.equals("two-pinch")) send("t", "z", "p", "e", "k", 0);
         fingers.clear();

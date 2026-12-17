@@ -8,6 +8,7 @@ import android.graphics.drawable.RippleDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -43,9 +44,9 @@ final class Ui {
     TextView button(String s, float size, Runnable click) {
         TextView t = text(s, size, TEXT);
         t.setGravity(Gravity.CENTER);
+        t.setSingleLine(true);         // before the height: it resets that
         t.setMinHeight(px(48));
         t.setPadding(px(10), 0, px(10), 0);
-        t.setSingleLine(true);
         t.setClickable(true);
         t.setFocusable(true);
         if (click != null) t.setOnClickListener(v -> click.run());
@@ -64,6 +65,24 @@ final class Ui {
         t.setPadding(px(28), 0, px(28), 0);
         paint(t, GO, ON_GO);
         return t;
+    }
+
+    /** A square-ish button with a picture above its name. */
+    View tile(int icon, String name, boolean on, Runnable click) {
+        LinearLayout l = stack(true);
+        l.setGravity(Gravity.CENTER);
+        ImageView i = new ImageView(c);
+        i.setImageDrawable(c.getDrawable(icon).mutate());
+        i.setColorFilter(on ? ON_GO : TEXT);
+        l.addView(i, at(px(24), px(24), 0, 0, 0));
+        TextView t = text(name, 12.5f, on ? ON_GO : TEXT);
+        t.setGravity(Gravity.CENTER);
+        t.setSingleLine(true);
+        l.addView(t, at(FILL, WRAP, 0, 0, 6));
+        l.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), box(on ? GO : BUTTON, 12, 0), box(0xFFFFFFFF, 12, 0)));
+        l.setContentDescription(name);
+        l.setOnClickListener(v -> click.run());
+        return l;
     }
 
     LinearLayout stack(boolean down) {

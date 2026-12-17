@@ -8,7 +8,9 @@ JAR=$(ls -d "$ANDROID_HOME"/platforms/android-3[4-6]/android.jar | sort -V | tai
 BT=$(ls -d "$ANDROID_HOME"/build-tools/3[4-6].* | sort -V | tail -1)
 rm -rf out; mkdir -p out/classes
 "$BT/aapt2" compile --dir res -o out/res.zip
-javac -nowarn -Xlint:-options -encoding UTF-8 -source 11 -target 11 -classpath "$JAR" -d out/classes src/app/tabside/*.java $(find third_party -name '*.java')
+mkdir -p out/gen
+"$BT/aapt2" link -I "$JAR" --manifest AndroidManifest.xml --java out/gen -o out/ids.apk out/res.zip
+javac -nowarn -Xlint:-options -encoding UTF-8 -source 11 -target 11 -classpath "$JAR" -d out/classes src/app/tabside/*.java $(find third_party out/gen -name '*.java')
 find out/classes -name '*.class' -print0 | xargs -0 "$BT/d8" --release --lib "$JAR" --min-api 29 --output out
 
 # Android only accepts an update signed with the same key, so keep the one made the first time.
