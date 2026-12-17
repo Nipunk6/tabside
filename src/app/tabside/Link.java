@@ -13,7 +13,7 @@ import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Map;
-import java.util.concurrent.LinkedBlockingQueue;
+import java.util.ArrayDeque;
 
 /** The connection to the Mac: an encrypted WebSocket that reconnects by itself. */
 final class Link {
@@ -31,6 +31,7 @@ final class Link {
     }
 
     private static final int MAX_FRAME = 24 << 20;
+    private static final int ASK_EVERY = 1000, GIVE_UP = 5000, SILENCE = 4000, HOLD_MOVES = 700;        // milliseconds
     private final Listener listener;
     private final SecureRandom random = new SecureRandom();
     private volatile Session session;
@@ -53,8 +54,38 @@ final class Link {
 
     void send(Map<String, Object> m) {
         Session s = session;
-        if (s != null && s.open) s.out.add(plain(m));
+        if (s == null || !s.open) return;
+        // When the connection is held up, moves would all arrive at once later on, long after they meant anything.
+        if (s.late() > HOLD_MOVES && isMove(m)) return;
+        // Files wait for everything else, in their own order.
+        s.add(plain(m), "file".equals(m.get("t")));
     }
+
+    /** One of many along the way: leaving it out does no harm, as the next one or the end says where things are. */
+    static boolean isMove(Map<String, Object> m) {
+        Object t = m.get("t"), p = m.get("p");
+        return "m".equals(t) || "g".equals(t) || (("s".equals(t) || "z".equals(t)) && (p == null || "c".equals(p) || "C".equals(p)));
+    }
+
+    /** To be called often. Asks the Mac for a sign of life, and returns for how many milliseconds the answer has been missing. */
+    long beat() {
+        Session s = session;
+        if (s == null || !s.open) return 0;
+        long now = now(), late = s.late();
+        if (late > GIVE_UP) { gaveUp = true; s.close(); }       // a new connection gets through sooner than a stuck one recovers
+        else if (s.askedAt == 0 && now - s.lastAsked >= ASK_EVERY) {
+            s.askedAt = s.lastAsked = now;
+            s.add(plain(Json.of("t", "ping", "at", now)), false);
+        }
+        return late;
+    }
+
+    /** How long the latest question and its answer took, in milliseconds. */
+    volatile float rtt;
+    /** The last connection was dropped because it got stuck. */
+    volatile boolean gaveUp;
+
+    private static long now() { return System.nanoTime() / 1000000; }
 
     void piece(int id, byte[] b, int len) {
         Session s = session;
@@ -63,7 +94,7 @@ final class Link {
         p[0] = 4;
         for (int i = 0; i < 4; i++) p[1 + i] = (byte) (id >> (8 * i));
         System.arraycopy(b, 0, p, 5, len);
-        s.out.add(p);
+        s.add(p, true);
     }
 
     /** The address in use, or null. */
@@ -83,11 +114,23 @@ final class Link {
         final String code;
         final int port;
         volatile String host;
-        final LinkedBlockingQueue<byte[]> out = new LinkedBlockingQueue<>();
+        private final ArrayDeque<byte[]> first = new ArrayDeque<>(), bulk = new ArrayDeque<>();      // guarded by first
+        volatile long askedAt, lastAsked;
         volatile boolean open, over;
         volatile Socket socket;
 
         Session(String[] hosts, int port, String code) { this.hosts = hosts; this.port = port; this.code = code; }
+
+        void add(byte[] b, boolean later) { synchronized (first) { (later ? bulk : first).add(b); first.notify(); } }
+
+        private byte[] next(boolean wait) throws InterruptedException {
+            synchronized (first) {
+                while (wait && first.isEmpty() && bulk.isEmpty()) first.wait();
+                return first.isEmpty() ? bulk.poll() : first.poll();
+            }
+        }
+
+        long late() { long at = askedAt; return at == 0 ? 0 : now() - at; }
 
         void close() {
             Socket s = socket;
@@ -123,11 +166,14 @@ final class Link {
 
         private String once() {
             Thread writer = null;
+            synchronized (first) { first.clear(); bulk.clear(); }       // meant for the connection before
+            askedAt = 0;
             try (Socket s = new Socket()) {
                 socket = s;
                 s.setTcpNoDelay(true);
-                s.connect(new InetSocketAddress(host, port), 4000);
-                s.setSoTimeout(8000);               // the Mac answers a ping every 2 seconds
+                s.setSendBufferSize(64 << 10);      // what waits in there cannot be taken back or overtaken
+                s.connect(new InetSocketAddress(host, port), 3000);
+                s.setSoTimeout(SILENCE);            // the Mac answers a question every second
                 OutputStream o = s.getOutputStream();
                 byte[] nonce = new byte[16];
                 random.nextBytes(nonce);
@@ -189,7 +235,11 @@ final class Link {
 
         private void deliver(byte[] b, int off, int len) {
             if (session != this || len < 1) return;
-            if (b[off] == 1) listener.onMessage(Json.parse(new String(b, off + 1, len - 1, StandardCharsets.UTF_8)));
+            if (b[off] == 1) {
+                Map<String, Object> m = Json.parse(new String(b, off + 1, len - 1, StandardCharsets.UTF_8));
+                if ("pong".equals(m.get("t"))) { rtt = (float) (now() - Json.num(m.get("at"), 0)); askedAt = 0; }
+                else listener.onMessage(m);
+            }
             else if (b[off] == 2 && len > 6) {
                 int id = (b[off + 2] & 255) | (b[off + 3] & 255) << 8 | (b[off + 4] & 255) << 16 | (b[off + 5] & 255) << 24;
                 listener.onFrame(id, (b[off + 1] & 1) != 0, b, off + 6, len - 6);
@@ -200,11 +250,16 @@ final class Link {
 
         private void writeLoop(OutputStream o, Crypt tx) {
             try {
-                while (!over) write(o, tx.seal(out.take()));
+                // Whatever is waiting leaves together. Many tiny packets are what slow Wi-Fi copes with worst.
+                ByteArrayOutputStream together = new ByteArrayOutputStream(4096);
+                while (!over) {
+                    together.reset();
+                    for (byte[] b = next(true); b != null; b = together.size() < 4096 ? next(false) : null) write(together, tx.seal(b));
+                    o.write(together.toByteArray());
+                }
             } catch (InterruptedException | IOException | GeneralSecurityException e) {
                 if (!(e instanceof InterruptedException)) close();
             }
-            out.clear();
         }
 
         private void write(OutputStream o, byte[] body) throws IOException {

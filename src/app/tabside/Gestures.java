@@ -426,7 +426,8 @@ final class Gestures {
 
     // ---------- pen ----------
 
-    private double penAt = -1e9;
+    private double penAt = -1e9, stirredAt = -1e9;
+    private float restX, restY;
     private boolean penNear, penDown, penErasing, penPanning;
     private int penB;
     private boolean buttonDown, buttonUsed, kept;        // kept: switched on by a press, until the next press
@@ -473,7 +474,9 @@ final class Gestures {
     void setPenButton(int what) { penButton = what; kept = false; }
 
     void penHover(float x, float y, float tx, float ty, double at, boolean eraser) {
-        penAt = at;
+        // A pen lying on the glass reports itself for ever. Only a pen in a hand, never quite still, keeps fingers out.
+        if (Math.abs(x - restX) > 3 || Math.abs(y - restY) > 3) { restX = x; restY = y; stirredAt = at; }
+        if (at - stirredAt < 3000) penAt = at;
         nearX = fx(x); nearY = fy(y);
         near(eraser || (kept && penButton == ERASE));
         host.pen(x, y, 1);

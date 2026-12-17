@@ -166,7 +166,7 @@ final class Video {
                     if (waitKey && !f.key) { listener.ack(f.id, 0); continue; }
                     int slot = -1;
                     while (alive && slot < 0) slot = codec.dequeueInputBuffer(20000);
-                    if (slot < 0) return;
+                    if (slot < 0) { listener.ack(f.id, SystemClock.uptimeMillis() - f.came); return; }
                     ByteBuffer buffer = codec.getInputBuffer(slot);
                     int size = -1;
                     if (buffer != null) { buffer.clear(); size = toStartCodes(f.b, f.off, f.len, buffer); }

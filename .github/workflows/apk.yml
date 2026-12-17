@@ -18,7 +18,7 @@ jobs:
         run: |
           # The same key every time, so that a new version installs over the old one.
           if [ -n "$KEYSTORE_B64" ]; then echo "$KEYSTORE_B64" | base64 -d > app.keystore; fi
-          ./build.sh 1.9.2 "$((100 + GITHUB_RUN_NUMBER))"
+          ./build.sh 1.9.3 "$((100 + GITHUB_RUN_NUMBER))"
       - uses: actions/upload-artifact@v4
         with: { name: Tabside, path: out/Tabside*.apk }
       - name: Publish the download

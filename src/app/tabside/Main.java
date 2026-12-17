@@ -17,6 +17,7 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.media.AudioManager;
 import android.net.Uri;
+import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -93,7 +94,8 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
     private volatile Map<String, Object> mac = new LinkedHashMap<>();
     private volatile int screenW, screenH;
     private int cfgW, cfgH, ime;
-    private float rtt;
+    private long worst;             // the longest wait for an answer since the last report
+    private boolean slow;
     private final Map<String, Boolean> mods = new LinkedHashMap<>();
     private final Map<String, Object[]> macs = new LinkedHashMap<>();       // name -> host, port
 
@@ -263,7 +265,9 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
             else {
                 learnName();
                 introduce();
+                if (link.gaveUp) { link.gaveUp = false; tell("reconnected after the connection got stuck, " + radio()); }
                 discover.start();       // only to learn the Mac's name, so it can be found again at another address
+                main.postDelayed(() -> { if (state.equals("open")) discover.stop(); }, 10000);     // searching costs the Wi-Fi time
             }
             files.linked(s.equals("open"));
             if (!s.equals("open")) sound.stop();
@@ -281,7 +285,6 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
             video.config(w, h, record);
             main.post(() -> { cfgW = w; cfgH = h; layoutPicture(); paint(); });
         } else if (t.equals("hit")) main.post(() -> gestures.hit((int) Json.num(m.get("i"), -1), Boolean.TRUE.equals(m.get("drag"))));
-        else if (t.equals("pong")) { float d = (float) (SystemClock.uptimeMillis() - Json.num(m.get("at"), 0)); main.post(() -> rtt = d); }
         else if (t.equals("state")) main.post(() -> { mac = m; hear(Boolean.TRUE.equals(m.get("sound"))); paint(); shareClip(); });
         else if (t.equals("file")) files.message(m);
         else if (t.equals("clip")) { String text = Json.str(m.get("text"), ""); main.post(() -> clipArrived(text)); }
@@ -614,9 +617,10 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
 
     private void paintNote() {
         boolean live = state.equals("open") && cfgW > 0, off = live && Boolean.FALSE.equals(mac.get("input"));
-        note.setText(said != null ? said : off ? "Touch is off: allow Tabside under Accessibility on your Mac."
+        boolean held = live && slow;
+        note.setText(said != null ? said : held ? "The connection is stuck. Reconnecting if your Mac stays silent…" : off ? "Touch is off: allow Tabside under Accessibility on your Mac."
             : "The tablet keeps some three-finger swipes for itself. Tap here to send them to your Mac.");
-        note.setVisibility(said != null || off || (live && tellStolen) ? View.VISIBLE : View.GONE);
+        note.setVisibility(said != null || held || off || (live && tellStolen) ? View.VISIBLE : View.GONE);
     }
 
     // ---------- finding the Mac ----------
@@ -1235,8 +1239,10 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
     private void tick() {
         main.postDelayed(this::tick, 500);
         ticks++;
-        if (ticks % 4 == 0) link.send(Json.of("t", "ping", "at", SystemClock.uptimeMillis()));
         boolean live = state.equals("open") && cfgW > 0;
+        long late = link.beat();
+        worst = Math.max(worst, late);
+        if (late > 1200 != slow) { slow = late > 1200; paintNote(); }
         long now = SystemClock.uptimeMillis();
         // If frames keep arriving but nothing new reaches the screen, playback is stuck: start it afresh.
         if (!live || video.shown != seenShown) {
@@ -1249,12 +1255,24 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
         }
         if (ticks % 2 == 0) { fps = video.shown - secondShown; secondShown = video.shown; paintStats(); }
         if (ticks % 20 == 0 && live) {
-            link.send(Json.of("t", "stats", "player", "app", "fps", Math.round((video.shown - statShown) / 10f), "delay", Math.round(video.delay), "link", Math.round(rtt)));
+            link.send(Json.of("t", "stats", "player", "app", "fps", Math.round((video.shown - statShown) / 10f), "delay", Math.round(video.delay), "link", Math.round(link.rtt), "late", worst, "via", radio()));
+            worst = 0;
             statShown = video.shown;
         }
     }
 
+    /** What carries the picture, in a few words: a slow picture is nearly always slow Wi-Fi. */
+    @SuppressWarnings("deprecation")
+    private String radio() {
+        if ("localhost".equals(link.via())) return "cable";
+        WifiManager w = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+        WifiInfo i = w == null ? null : w.getConnectionInfo();
+        if (i == null || i.getFrequency() <= 0) return "network";
+        int f = i.getFrequency(), r = i.getRssi();
+        return String.format(Locale.ROOT, "%s GHz Wi-Fi, %s signal (%d dBm), %d Mbit/s", f < 3000 ? "2.4" : f < 5925 ? "5" : "6", r > -60 ? "strong" : r > -70 ? "fair" : "weak", r, i.getLinkSpeed());
+    }
+
     private void paintStats() {
-        if (stats != null) stats.setText(String.format(Locale.ROOT, "%d × %d, %d fps, %d ms link, %d ms to show", cfgW, cfgH, fps, Math.round(rtt), Math.max(0, Math.round(video.delay))));
+        if (stats != null) stats.setText(String.format(Locale.ROOT, "%d × %d, %d fps, %d ms link, %d ms to show\n%s", cfgW, cfgH, fps, Math.round(link.rtt), Math.max(0, Math.round(video.delay)), radio()));
     }
 }
