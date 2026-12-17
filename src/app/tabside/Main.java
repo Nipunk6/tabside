@@ -1,6 +1,7 @@
 package app.tabside;
 
 import android.annotation.SuppressLint;
+import android.Manifest;
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipDescription;
@@ -82,7 +83,7 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
     private Bar bar;
     private TypeBox typing;
     private LinearLayout cover, found, askBox;
-    private TextView title, text, go, note, stats;
+    private TextView title, text, go, scanGo, note, stats;
     private EditText address, codeBox;
     private FrameLayout panel, editor, help;
     private HorizontalScrollView keys;
@@ -101,6 +102,7 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         prefs = getSharedPreferences("tabside", MODE_PRIVATE);
+        rememberCrashes();
         ui = new Ui(this);
         for (String m : new String[] {"ctrl", "alt", "meta", "shift"}) mods.put(m, false);
         gestures = new Gestures(this);
@@ -135,6 +137,17 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
         tick();
     }
 
+    /** Should the app fail, the reason goes to the Mac's log at the next connection. */
+    private void rememberCrashes() {
+        Thread.UncaughtExceptionHandler usual = Thread.getDefaultUncaughtExceptionHandler();
+        SharedPreferences p = prefs;
+        Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+            String why = android.util.Log.getStackTraceString(e);
+            p.edit().putString("crash", why.substring(0, Math.min(1500, why.length())).replaceAll("\\s*\n\\s*", " | ")).commit();
+            if (usual != null) usual.uncaughtException(t, e);
+        });
+    }
+
     @Override protected void onNewIntent(Intent i) {
         super.onNewIntent(i);
         if (pairFrom(i)) connect();
@@ -145,7 +158,18 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
     private boolean pairFrom(Intent i) {
         Uri u = i == null ? null : i.getData();
         if (u == null || !"tabside".equals(u.getScheme()) || u.isOpaque()) return false;
-        String h = u.getQueryParameter("h"), p = u.getQueryParameter("p"), k = u.getQueryParameter("k");
+        return pair(u.getQueryParameter("h"), u.getQueryParameter("p"), u.getQueryParameter("k"));
+    }
+
+    /** What the QR code in the Mac's window says: https://address:port/#k=code */
+    private boolean pairScanned(String s) {
+        Uri u = Uri.parse(s.trim());
+        String k = u.getFragment();
+        if (u.isOpaque() || !("https".equals(u.getScheme()) || "http".equals(u.getScheme())) || k == null || !k.startsWith("k=") || Link.cleanCode(k.substring(2)).length() != 12) return false;
+        return pair(u.getHost(), String.valueOf(u.getPort()), k.substring(2));
+    }
+
+    private boolean pair(String h, String p, String k) {
         if (h == null || k == null || !h.matches("[A-Za-z0-9.-]{1,120}")) return false;
         // The cable shows up as "localhost". Keep the Wi-Fi address as well, for when it is unplugged.
         if (h.equals("localhost")) prefs.edit().putBoolean("cable", true).putInt("port", number(p)).putString("code", Link.cleanCode(k)).apply();
@@ -184,6 +208,7 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
 
     @Override protected void onStop() {
         super.onStop();
+        closeScan();
         gestures.drop();
         bar.release();
         link.stop();
@@ -265,13 +290,18 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
 
     // ---------- gestures ----------
 
-    @Override public void send(Map<String, Object> m) { if (cfgW > 0 || "file".equals(m.get("t"))) link.send(m); }
+    @Override public void send(Map<String, Object> m) {
+        if ("w".equals(m.get("t"))) tellOnce("swipe " + m.get("d") + (lastCaught != null ? ", caught" : ", not caught"));
+        if (cfgW > 0 || "file".equals(m.get("t"))) link.send(m);
+    }
+
     @Override public Object later(Runnable r, long ms) { main.postDelayed(r, ms); return r; }
     @Override public void cancel(Object token) { if (token != null) main.removeCallbacks((Runnable) token); }
     @Override public void frame(Gestures.Frame r) { Choreographer.getInstance().postFrameCallback(ns -> r.at(ns / 1e6)); }
     @Override public void spot(float x, float y, int s) { stage.spot(x, y, s); }
     @Override public void pen(float x, float y, int s) { stage.pen(x, y, s); }
     @Override public void stolen(int fingers) {
+        tellOnce("the tablet took " + fingers + " fingers away");
         if (++stolen > 1 && !prefs.getBoolean("toldStolen", false)) { tellStolen = true; paint(); }
     }
 
@@ -284,35 +314,72 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
 
     private boolean focused;
 
+    private MotionEvent lastCaught;         // the newest touch that came through the service and has not ended
+
     /** With the accessibility service on, every touch comes to us first and the tablet's gestures never start. */
     private void catchTouches() {
         if (Catcher.it == null || Catcher.front != this) return;
-        boolean live = focused && state.equals("open") && cfgW > 0;
-        // The on-screen keyboard and the note about touch being off need the tablet to work as usual.
-        try { Catcher.it.hold(live && guard() && keys.getVisibility() != View.VISIBLE && ime == 0, live); } catch (RuntimeException e) { android.util.Log.w("Tabside", "catching", e); }
+        boolean live = focused && state.equals("open") && cfgW > 0, all = live && guard() && ime == 0;      // the on-screen keyboard needs the tablet to work as usual
+        try { if (Catcher.it.hold(all, live) && !all) endCaught(); } catch (RuntimeException e) { tell("catching failed: " + e); }
     }
 
-    void catcherChanged() { main.post(this::paint); }
+    void catcherChanged(boolean on) {
+        main.post(() -> {
+            if (!on) endCaught(); else if (state.equals("open")) say("Every gesture now goes to your Mac.");
+            tell(on ? "gesture service started" : "gesture service stopped");
+            paint();
+        });
+    }
+
+    /** Whatever was going on ends here: the rest of it will not come our way. */
+    private void endCaught() {
+        if (lastCaught == null) return;
+        MotionEvent e = lastCaught;
+        lastCaught = null;
+        e.setAction(MotionEvent.ACTION_CANCEL);
+        dispatchTouchEvent(e);
+        e.recycle();
+    }
 
     void caught(MotionEvent e) {
+        int a = e.getActionMasked();
+        InputDevice d = e.getDevice();
+        if (a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_HOVER_ENTER)
+            tellOnce("caught " + (a == MotionEvent.ACTION_DOWN ? "touch" : "hover") + ": tool " + e.getToolType(0) + ", source " + Integer.toHexString(e.getSource()) + ", from " + (d == null ? "?" : d.getName()));
+        if (e.getPointerCount() > 2 && a == MotionEvent.ACTION_POINTER_DOWN) tellOnce("caught " + e.getPointerCount() + " fingers");
         int[] at = new int[2];
         getWindow().getDecorView().getLocationOnScreen(at);
         e.offsetLocation(-at[0], -at[1]);
-        switch (e.getActionMasked()) {
+        switch (a) {
             case MotionEvent.ACTION_HOVER_ENTER: case MotionEvent.ACTION_HOVER_MOVE: case MotionEvent.ACTION_HOVER_EXIT:
             case MotionEvent.ACTION_SCROLL: case MotionEvent.ACTION_BUTTON_PRESS: case MotionEvent.ACTION_BUTTON_RELEASE:
-                dispatchGenericMotionEvent(e); break;
-            default: dispatchTouchEvent(e);
+                dispatchGenericMotionEvent(e); return;
+            default:
         }
+        if (lastCaught != null) lastCaught.recycle();
+        lastCaught = a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL ? null : MotionEvent.obtain(e);
+        dispatchTouchEvent(e);
+    }
+
+    // For the Mac's log.
+    private final HashSet<String> told = new HashSet<>();
+    private void tell(String what) { link.send(Json.of("t", "note", "text", what)); }
+    private void tellOnce(String what) { if (told.size() < 40 && told.add(what)) tell(what); }
+
+    /** Switched on in the tablet's settings, whether or not Android has it running yet. */
+    private boolean catcherAllowed() {
+        try { String all = Settings.Secure.getString(getContentResolver(), "enabled_accessibility_services"); return all != null && all.contains(getPackageName() + "/"); }
+        catch (RuntimeException e) { return Catcher.it != null; }
     }
 
     /** Is the part that can take over gestures in this version of the app? */
     private boolean hasCatcher() {
-        if (Build.VERSION.SDK_INT < 33) return false;
+        if (Build.VERSION.SDK_INT < Catcher.NEEDS) return false;
         try { getPackageManager().getServiceInfo(new ComponentName(this, Catcher.class), 0); return true; } catch (PackageManager.NameNotFoundException e) { return false; }
     }
 
     private int stolen;
+    private boolean asked;
     private boolean tellStolen, pinned;
 
     private boolean guard() { return prefs.getBoolean("guard", true); }
@@ -354,13 +421,13 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
 
     /**
      * The button of a Bluetooth pen does not come with the pen's strokes but as a key press of its own, with a number
-     * the maker chose: Lenovo's use 600 to 603 or 240.
+     * the maker chose: Lenovo's use 600 to 604 or 240.
      */
     boolean penKey(KeyEvent e) {
         int k = e.getKeyCode();
         InputDevice d = e.getDevice();
         String from = d == null ? "" : d.getName();
-        boolean pen = from.matches("(?i).*(\\bpen\\b|stylus|pencil).*") || (k >= 308 && k <= 311) || (k >= 600 && k <= 603) || k == 240 || k == prefs.getInt("penKey", -1);
+        boolean pen = from.matches("(?i).*(\\bpen\\b|stylus|pencil).*") || (k >= 308 && k <= 311) || (k >= 600 && k <= 609) || k == 240 || k == prefs.getInt("penKey", -1);
         if (!pen) {
             boolean usual = Keys.name(k) != null || e.isSystem() || KeyEvent.isModifierKey(k);
             if (!testing || usual) return false;
@@ -385,9 +452,15 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
 
     /** For the Mac's log, so that a pen or tablet that behaves differently can be understood from there. */
     private void introduce() {
-        StringBuilder b = new StringBuilder(Build.MODEL + ", Android " + Build.VERSION.RELEASE + ", gestures " + (Catcher.canTouch() ? "taken over" : hasCatcher() ? "not switched on" : "not in this version") + ", inputs:");
+        StringBuilder b = new StringBuilder(Build.MODEL + ", Android " + Build.VERSION.RELEASE + ", gestures " + (Catcher.canTouch() ? "taken over" : !hasCatcher() ? "not in this version" : catcherAllowed() ? "allowed but not running" : "not switched on") + ", app " + version() + ", inputs:");
         for (int id : InputDevice.getDeviceIds()) { InputDevice d = InputDevice.getDevice(id); if (d != null) b.append(" [").append(d.getName()).append(']'); }
-        link.send(Json.of("t", "note", "text", b.toString()));
+        tell(b.toString());
+        String crash = prefs.getString("crash", null);
+        if (crash != null) { tell("the app had failed: " + crash); prefs.edit().remove("crash").apply(); }
+    }
+
+    private String version() {
+        try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (PackageManager.NameNotFoundException e) { return "?"; }
     }
 
     // ---------- clipboard ----------
@@ -695,13 +768,16 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
         found = ui.stack(true);
         address = field("Address, like 192.168.1.4:8787", true);
         codeBox = field("Code, like XXXX-XXXX-XXXX", false);
-        askBox.addView(found, ui.at(Ui.FILL, Ui.WRAP, 0, 0, 0));
+        askBox.addView(found, ui.at(Ui.FILL, Ui.WRAP, 0, 0, 4));
         askBox.addView(address, ui.at(Ui.FILL, Ui.WRAP, 0, 0, 12));
         askBox.addView(codeBox, ui.at(Ui.FILL, Ui.WRAP, 0, 0, 12));
         go = ui.strong("", this::coverPressed);
         cover.addView(title);
         cover.addView(text, ui.at(Ui.FILL, Ui.WRAP, 0, 0, 8));
-        cover.addView(askBox, ui.at(Ui.FILL, Ui.WRAP, 0, 0, 16));
+        scanGo = ui.strong("Scan the QR code", this::scan);
+        cover.addView(scanGo, ui.at(Ui.FILL, Ui.WRAP, 0, 0, 20));
+        cover.addView(askBox, ui.at(Ui.FILL, Ui.WRAP, 0, 0, 24));
+        askBox.addView(ui.text("Or fill it in", 14, Ui.SOFT), 0);
         cover.addView(go, ui.at(Ui.WRAP, Ui.WRAP, 0, 0, 20));
         cover.addView(ui.button("Use another Mac or code", 15, () -> { link.stop(); state = "start"; discover.start(); paint(); }), ui.at(Ui.WRAP, Ui.WRAP, 0, 0, 12));
         ScrollView scroll = new ScrollView(this);
@@ -729,6 +805,44 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
         connect();
     }
 
+    // ---------- the QR code ----------
+
+    private static final int CAMERA = 8;
+    private Scan scan;
+
+    private void scan() {
+        hideKeyboard(codeBox);
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) { requestPermissions(new String[] {Manifest.permission.CAMERA}, CAMERA); return; }
+        if (scan != null) return;
+        scan = new Scan(this, ui, new Scan.Done() {
+            @Override public boolean code(String text) {
+                if (!pairScanned(text)) return false;
+                closeScan();
+                link.stop();
+                state = "connecting";
+                connect();
+                return true;
+            }
+            @Override public void failed() { closeScan(); text.setText("The camera could not be used. Fill in the address and code instead."); }
+            @Override public void closed() { closeScan(); }
+        });
+        root.addView(scan, at(Ui.FILL, Ui.FILL, Gravity.CENTER));
+    }
+
+    private void closeScan() {
+        if (scan == null) return;
+        scan.close();
+        root.removeView(scan);
+        scan = null;
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] names, int[] given) {
+        super.onRequestPermissionsResult(request, names, given);
+        if (request != CAMERA || given.length == 0) return;
+        if (given[0] == PackageManager.PERMISSION_GRANTED) scan();
+        else text.setText("Without the camera, fill in the address and code by hand. You can allow the camera later under App info, Permissions.");
+    }
+
     // ---------- painting ----------
 
     private void layoutPicture() {
@@ -752,8 +866,8 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
         boolean open = state.equals("open"), live = open && cfgW > 0 && problem == null, ask = state.equals("start") || state.equals("badcode");
         String a, b, c = null;
         switch (state) {
-            case "start": a = "Connect to your Mac"; b = "Scan the QR code in the Tabside window on your Mac and choose “Open in the Tabside app”, or fill in what is shown there."; c = "Connect"; break;
-            case "badcode": a = "That code didn’t work"; b = "Check the code in the Tabside window on your Mac and try again."; c = "Connect"; break;
+            case "start": a = "Connect to your Mac"; b = "Open Tabside on your Mac. Its window shows a QR code, and the address and code below it."; c = "Connect"; break;
+            case "badcode": a = "That code didn’t work"; b = "Scan the QR code in the Tabside window on your Mac again, or check the code you typed."; c = "Connect"; break;
             case "locked": a = "Too many tries"; b = "Waiting half a minute, then trying again."; break;
             case "replaced": a = "Another device took over"; b = "Your Mac is now using a different tablet or a browser tab."; c = "Use this one"; break;
             case "stopped": a = "Disconnected"; b = "The display was turned off from your Mac."; c = "Reconnect"; break;
@@ -765,6 +879,10 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
         text.setText(b);
         go.setText(c == null ? "" : c);
         go.setVisibility(c == null ? View.GONE : View.VISIBLE);
+        ui.paint(go, ask ? Ui.BUTTON : Ui.GO, ask ? Ui.TEXT : Ui.ON_GO);
+        boolean canScan = ask || state.equals("offline");
+        scanGo.setVisibility(canScan ? View.VISIBLE : View.GONE);
+        ui.paint(scanGo, ask ? Ui.GO : Ui.BUTTON, ask ? Ui.ON_GO : Ui.TEXT);
         askBox.setVisibility(ask ? View.VISIBLE : View.GONE);
         cover.getChildAt(cover.getChildCount() - 1).setVisibility(ask || open ? View.GONE : View.VISIBLE);
         if (ask) {
@@ -786,8 +904,8 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
         if (editor.getVisibility() == View.VISIBLE) paintEditor();
         if (help.getVisibility() == View.VISIBLE) paintHelp();
         paintNote();
-        // Once, when the picture is first up: the one thing that has to be switched on by hand.
-        if (live && hasCatcher() && !Catcher.canTouch() && !prefs.getBoolean("askedCatcher", false)) { prefs.edit().putBoolean("askedCatcher", true).apply(); openHelp(false); }
+        // Once each time the app starts: without this switch the tablet keeps three-finger swipes for itself.
+        if (live && !asked && guard() && hasCatcher() && !Catcher.canTouch() && !catcherAllowed()) { asked = true; openHelp(false); }
         catchTouches();
         applyGuard();
     }
@@ -914,12 +1032,17 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
             body = "While the Mac’s picture is on screen the tablet’s own swipes are off. To leave Tabside, open the controls from the handle on the left edge and tap Leave.";
         } else if (!has) {
             head = "The tablet takes some gestures first";
-            body = Build.VERSION.SDK_INT < 33 ? "Taking them over needs Android 13 or later."
+            body = Build.VERSION.SDK_INT < Catcher.NEEDS ? "Taking them over needs Android 14 or later."
                 : "This version of Tabside cannot stop it. The version called Tabside-Gestures.apk, on the same download page, can.";
             body += "\n\nAnother way: swipe with one finger starting on the handle at the left edge. Up opens Mission Control, down shows the app’s windows, left and right change spaces.";
+        } else if (catcherAllowed()) {
+            head = "Switch Tabside off and on once";
+            body = "Tabside is allowed to take over gestures, but Android has stopped that part of it. Tap Open settings, open Tabside, switch it off and then on again.";
+            sure = "Open settings";
+            act = () -> open(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
         } else {
             head = "Send every gesture to your Mac";
-            body = "The tablet acts on three-finger swipes before Tabside sees them. Android lets you change that with one switch:\n\n1. Tap Open settings.\n2. Open Tabside, under Downloaded or Installed apps.\n3. Switch it on and tap Allow.\n\nIf the switch is greyed out, tap App info below, then the three dots at the top right, then Allow restricted settings, and try again.\n\nTabside uses this only while your Mac’s picture is on screen. It cannot see other apps.";
+            body = "The tablet acts on three-finger swipes before Tabside sees them. Android lets you change that with one switch:\n\n1. Tap Open settings.\n2. Open Tabside, under Downloaded or Installed apps.\n3. Switch it on and tap Allow.\n\nIf the switch is greyed out, tap App info below, then the three dots at the top right, then Allow restricted settings, and try again.\n\nTabside uses this only while your Mac’s picture is on screen, and cannot read other apps. If you would rather leave gestures to the tablet, choose Allowed in the controls and this will not come up again.";
             sure = "Open settings";
             act = () -> open(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
         }
@@ -1042,7 +1165,8 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
 
     @SuppressWarnings("deprecation")
     @Override public void onBackPressed() {
-        if (coverBox().getVisibility() == View.VISIBLE) super.onBackPressed();
+        if (scan != null) closeScan();
+        else if (coverBox().getVisibility() == View.VISIBLE) super.onBackPressed();
         else if (keys.getVisibility() == View.VISIBLE) showKeys(false);
         else if (editor.getVisibility() == View.VISIBLE || help.getVisibility() == View.VISIBLE) closeSheets();
         else togglePanel();             // a stray edge swipe should not throw you out of the picture
