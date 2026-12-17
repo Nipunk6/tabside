@@ -1,0 +1,27 @@
+name: Build the Android app
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - name: Build
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          # The same key every time, so that a new version installs over the old one.
+          if [ -n "$KEYSTORE_B64" ]; then echo "$KEYSTORE_B64" | base64 -d > app.keystore; fi
+          ./build.sh 1.6 "$((100 + GITHUB_RUN_NUMBER))"
+      - uses: actions/upload-artifact@v4
+        with: { name: Tabside, path: out/Tabside.apk }
+      - name: Publish the download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "build-$GITHUB_RUN_NUMBER" out/Tabside.apk --title "Tabside for Android, build $GITHUB_RUN_NUMBER" --notes "Open Tabside.apk on the tablet to install it." --latest --target "$GITHUB_SHA"
