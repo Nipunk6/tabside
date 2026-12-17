@@ -22,6 +22,10 @@ final class Link {
         void onState(String state);
         void onMessage(Map<String, Object> m);
         void onFrame(int id, boolean key, byte[] b, int off, int len);
+        /** Sound: 48 kHz, stereo, 16 bit. */
+        void onSound(byte[] b, int off, int len);
+        /** A piece of a file. */
+        void onPiece(int id, byte[] b, int off, int len);
         /** Sent first on every connection; goes along with the proof that we know the code. */
         Map<String, Object> hello();
     }
@@ -49,7 +53,17 @@ final class Link {
 
     void send(Map<String, Object> m) {
         Session s = session;
-        if (s != null && s.open) s.out.add(m);
+        if (s != null && s.open) s.out.add(plain(m));
+    }
+
+    void piece(int id, byte[] b, int len) {
+        Session s = session;
+        if (s == null || !s.open) return;
+        byte[] p = new byte[5 + len];
+        p[0] = 4;
+        for (int i = 0; i < 4; i++) p[1 + i] = (byte) (id >> (8 * i));
+        System.arraycopy(b, 0, p, 5, len);
+        s.out.add(p);
     }
 
     /** The address in use, or null. */
@@ -69,7 +83,7 @@ final class Link {
         final String code;
         final int port;
         volatile String host;
-        final LinkedBlockingQueue<Map<String, Object>> out = new LinkedBlockingQueue<>();
+        final LinkedBlockingQueue<byte[]> out = new LinkedBlockingQueue<>();
         volatile boolean open, over;
         volatile Socket socket;
 
@@ -179,12 +193,14 @@ final class Link {
             else if (b[off] == 2 && len > 6) {
                 int id = (b[off + 2] & 255) | (b[off + 3] & 255) << 8 | (b[off + 4] & 255) << 16 | (b[off + 5] & 255) << 24;
                 listener.onFrame(id, (b[off + 1] & 1) != 0, b, off + 6, len - 6);
-            }
+            } else if (b[off] == 3) listener.onSound(b, off + 1, len - 1);
+            else if (b[off] == 4 && len > 5)
+                listener.onPiece((b[off + 1] & 255) | (b[off + 2] & 255) << 8 | (b[off + 3] & 255) << 16 | (b[off + 4] & 255) << 24, b, off + 5, len - 5);
         }
 
         private void writeLoop(OutputStream o, Crypt tx) {
             try {
-                while (!over) write(o, tx.seal(plain(out.take())));
+                while (!over) write(o, tx.seal(out.take()));
             } catch (InterruptedException | IOException | GeneralSecurityException e) {
                 if (!(e instanceof InterruptedException)) close();
             }
@@ -206,7 +222,7 @@ final class Link {
         }
     }
 
-    private static byte[] plain(Map<String, Object> m) {
+    static byte[] plain(Map<String, Object> m) {
         byte[] text = Json.write(m).getBytes(StandardCharsets.UTF_8), b = new byte[text.length + 1];
         b[0] = 1;
         System.arraycopy(text, 0, b, 1, text.length);

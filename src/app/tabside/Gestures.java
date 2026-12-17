@@ -23,6 +23,8 @@ final class Gestures {
         void pen(float x, float y, int state);          // 0 gone, 1 near, 2 touching
         /** The tablet itself grabbed a swipe with this many fingers. */
         void stolen(int fingers);
+        /** The pen's button switched the eraser or panning on or off for the strokes to come. */
+        void penMode(int what, boolean on);
     }
     interface Frame { void at(double ms); }
 
@@ -133,6 +135,7 @@ final class Gestures {
         stopGlide();
         startX = x; startY = y; startAt = at;
         lastY = (float) fy(y);
+        nearX = fx(x); nearY = fy(y);
         state = caught ? "caught" : "pending";
         handle = null;
         host.cancel(hold);
@@ -366,6 +369,8 @@ final class Gestures {
     private double penAt = -1e9;
     private boolean penNear, penDown, penErasing, penPanning;
     private int penB;
+    private boolean buttonDown, buttonUsed, kept;        // kept: switched on by a press, until the next press
+    private double nearX = 0.5, nearY = 0.5;            // last place touched or pointed at
     private Object penGone;
 
     /** While the pen is near, skin on the glass is a resting hand. Just after, only large contacts are. */
@@ -392,15 +397,34 @@ final class Gestures {
         host.frame(f -> { moveWaiting = false; flush(); });
     }
 
+    /**
+     * Held during a stroke, the button changes that stroke. Pressed by itself it right clicks where the pen is, or
+     * switches the eraser or panning on until the next press: many pens only say "pressed" once the button is let go.
+     */
+    void pressButton(boolean down) {
+        if (down == buttonDown) return;
+        buttonDown = down;
+        if (down) { buttonUsed = penDown; return; }
+        if (buttonUsed) return;
+        if (penButton == RIGHT_CLICK) { flush(); send("t", "c", "x", nearX, "y", nearY, "b", 1, "n", 1); }
+        else { kept = !kept; host.penMode(penButton, kept); }
+    }
+
+    void setPenButton(int what) { penButton = what; kept = false; }
+
     void penHover(float x, float y, float tx, float ty, double at, boolean eraser) {
         penAt = at;
-        near(eraser);
+        nearX = fx(x); nearY = fy(y);
+        near(eraser || (kept && penButton == ERASE));
         host.pen(x, y, 1);
         pen("m", x, y, 0, tx, ty, false);
     }
 
-    void penDown(float x, float y, float pressure, float tx, float ty, double at, boolean eraser, boolean button) {
+    void penDown(float x, float y, float pressure, float tx, float ty, double at, boolean eraser, boolean inEvent) {
         penAt = at;
+        boolean button = inEvent || buttonDown || kept;
+        buttonUsed = true;
+        nearX = fx(x); nearY = fy(y);
         drop();                                         // a resting palm may have started something
         penB = button && penButton == RIGHT_CLICK ? 1 : 0;
         penPanning = button && penButton == PAN;
@@ -422,6 +446,7 @@ final class Gestures {
 
     void penUp(float x, float y, float tx, float ty, double at) {
         penAt = at;
+        nearX = fx(x); nearY = fy(y);
         if (penDown) pen("u", x, y, 0, tx, ty, true);
         if (penPanning) send("t", "k", "code", "Space", "down", false);
         penDown = penPanning = false;

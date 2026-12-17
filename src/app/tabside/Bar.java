@@ -48,6 +48,7 @@ final class Bar extends LinearLayout {
     private final SharedPreferences saved;
     private final Map<String, TextView> latched = new LinkedHashMap<>();
     private String items;
+    private boolean folded;
 
     Bar(Context c, Ui ui, Out out, SharedPreferences saved) {
         super(c);
@@ -71,21 +72,42 @@ final class Bar extends LinearLayout {
     }
 
     void show(String list) {
-        if (list.equals(items)) return;
+        boolean away = saved.getBoolean("barAway", false);
+        if (list.equals(items) && away == folded) return;
         release();
         items = list;
+        folded = away;
         removeAllViews();
+        if (away) {
+            TextView tab = fold(saved.getBoolean("barLeft", false) ? "›" : "‹", "Show the pen bar", false);
+            tab.setTextSize(22);
+            addView(tab, new LayoutParams(ui.px(28), ui.px(64)));
+            post(this::place);
+            return;
+        }
         addView(grip(), new LayoutParams(ui.px(64), ui.px(28)));
         int n = 0;
         for (String id : list.split(",")) if (ACTIONS.containsKey(id)) n++;
         // Shrink the buttons rather than run off the screen.
-        int room = getResources().getDisplayMetrics().heightPixels - ui.px(28 + 24), each = Math.max(ui.px(34), Math.min(ui.px(52), room / Math.max(1, n) - ui.px(4)));
+        int room = getResources().getDisplayMetrics().heightPixels - ui.px(28 + 24 + 38), each = Math.max(ui.px(34), Math.min(ui.px(52), room / Math.max(1, n) - ui.px(4)));
         for (String id : list.split(",")) if (ACTIONS.containsKey(id)) {
             LayoutParams p = new LayoutParams(ui.px(64), each);
             p.topMargin = ui.px(4);
             addView(button(id), p);
         }
+        LayoutParams p = new LayoutParams(ui.px(64), ui.px(34));
+        p.topMargin = ui.px(4);
+        addView(fold("Hide", "Hide the pen bar", true), p);
         post(this::place);
+    }
+
+    private TextView fold(String text, String says, boolean away) {
+        TextView t = ui.button(text, 13, () -> { saved.edit().putBoolean("barAway", away).apply(); show(items); });
+        t.setMinHeight(0);
+        t.setPadding(0, 0, 0, 0);
+        t.setContentDescription(says);
+        ui.paint(t, 0, Ui.SOFT);
+        return t;
     }
 
     /** Puts the bar where it was left last time. */
@@ -94,8 +116,8 @@ final class Bar extends LinearLayout {
         FrameLayout.LayoutParams p = (FrameLayout.LayoutParams) getLayoutParams();
         int room = ((View) getParent()).getHeight() - getHeight();
         p.gravity = Gravity.TOP | (saved.getBoolean("barLeft", false) ? Gravity.LEFT : Gravity.RIGHT);
-        p.leftMargin = ui.px(44);
-        p.rightMargin = ui.px(10);
+        p.leftMargin = ui.px(folded ? 36 : 44);          // beside the controls handle, not on it
+        p.rightMargin = ui.px(folded ? 0 : 10);
         p.topMargin = Math.round(Math.max(0, room) * Math.min(1, Math.max(0, saved.getFloat("barAt", 0.5f))));
         setLayoutParams(p);
     }

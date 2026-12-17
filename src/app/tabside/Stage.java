@@ -61,6 +61,13 @@ final class Stage extends View {
         return (e.getButtonState() & (MotionEvent.BUTTON_STYLUS_PRIMARY | MotionEvent.BUTTON_STYLUS_SECONDARY | MotionEvent.BUTTON_SECONDARY)) != 0;
     }
 
+    private boolean pressed;
+
+    private void sync(MotionEvent e) {
+        boolean now = button(e);
+        if (now != pressed) { pressed = now; g.pressButton(now); }
+    }
+
     // Android gives how far the pen leans and in which direction; Mac apps want left-right and up-down, -1 to 1.
     private static float tiltX(float tilt, float turn) { return (float) (Math.atan2(Math.sin(-turn) * Math.sin(tilt), Math.cos(tilt)) / (Math.PI / 2)); }
     private static float tiltY(float tilt, float turn) { return (float) (Math.atan2(Math.cos(-turn) * Math.sin(tilt), Math.cos(tilt)) / (Math.PI / 2)); }
@@ -82,6 +89,7 @@ final class Stage extends View {
             case MotionEvent.ACTION_DOWN:
             case MotionEvent.ACTION_POINTER_DOWN:
                 if (isPen(tool)) {
+                    sync(e);
                     requestUnbufferedDispatch(e);       // every sample as it comes, not once per screen refresh
                     penIsDown = true;
                     float lean = e.getAxisValue(MotionEvent.AXIS_TILT, i), turn = e.getOrientation(i);
@@ -121,6 +129,7 @@ final class Stage extends View {
     @Override public boolean onHoverEvent(MotionEvent e) {
         int tool = e.getToolType(0), action = e.getActionMasked();
         if (isPen(tool)) {
+            if (!penIsDown) sync(e);
             float lean = e.getAxisValue(MotionEvent.AXIS_TILT), turn = e.getOrientation();
             // Touching down also ends a hover; penAway ignores it then, as it waits for the pen to lift.
             if (action == MotionEvent.ACTION_HOVER_EXIT) postDelayed(() -> { if (!penIsDown && pen == 1) g.penAway(); }, 120);
@@ -132,6 +141,8 @@ final class Stage extends View {
     }
 
     @Override public boolean onGenericMotionEvent(MotionEvent e) {
+        int a = e.getActionMasked();
+        if ((a == MotionEvent.ACTION_BUTTON_PRESS || a == MotionEvent.ACTION_BUTTON_RELEASE) && isPen(e.getToolType(0))) { sync(e); return true; }
         if (e.getActionMasked() == MotionEvent.ACTION_SCROLL && e.isFromSource(InputDevice.SOURCE_CLASS_POINTER)) {
             g.wheel(-e.getAxisValue(MotionEvent.AXIS_HSCROLL) * 48, e.getAxisValue(MotionEvent.AXIS_VSCROLL) * 48);
             return true;
