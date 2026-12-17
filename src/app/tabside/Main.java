@@ -930,7 +930,7 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
         if (show) { panel.setVisibility(View.VISIBLE); paintPanel(); }
     }
 
-    private void heading(LinearLayout to, String s) { to.addView(ui.text(s, 14, Ui.SOFT), ui.at(Ui.WRAP, Ui.WRAP, 0, 0, to.getChildCount() == 0 ? 0 : 16)); }
+    private void heading(LinearLayout to, String s) { to.addView(ui.text(s, 14, Ui.SOFT), ui.at(Ui.WRAP, Ui.WRAP, 0, 0, to.getChildCount() == 0 ? 0 : 12)); }
 
     /** Shows the choice at once; the Mac confirms it with a fresh state a moment later. */
     private void choose(String t, String key, Object value) {
@@ -939,42 +939,22 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
         paintPanel();
     }
 
-    private String tab = "screen";
-
-    private void hint(LinearLayout to, String s) {
-        TextView t = ui.text(s, 14, Ui.SOFT);
-        t.setLineSpacing(0, 1.15f);
-        to.addView(t, ui.at(Ui.FILL, Ui.WRAP, 0, 2, 10));
-    }
-
     private void choice(LinearLayout to, String title, String now, Ui.Pick pick, String... pairs) {
         heading(to, title);
-        to.addView(ui.choices(now, pick, pairs), ui.at(Ui.FILL, Ui.WRAP, 0, 0, 8));
+        to.addView(ui.choices(now, pick, pairs), ui.at(Ui.FILL, Ui.WRAP, 0, 0, 6));
     }
 
+    private void pair(LinearLayout to, View left, View right) {
+        LinearLayout r = ui.stack(false);
+        r.addView(left, ui.at(0, Ui.WRAP, 1, 0, 0));
+        r.addView(right, ui.at(0, Ui.WRAP, 1, 8, 0));
+        to.addView(r, ui.at(Ui.FILL, Ui.WRAP, 0, 0, 8));
+    }
+
+    /** Everything in one list, so that each option is one tap away. */
     private void paintPanel() {
         LinearLayout l = ui.stack(true);
-        l.setPadding(ui.px(16), ui.px(16), ui.px(16), ui.px(14));
-        LinearLayout quick = ui.stack(false);
-        boolean barOn = prefs.getBoolean("bar", false) && !prefs.getBoolean("barAway", false);
-        quick.addView(ui.tile(R.drawable.ic_keyboard, "Keyboard", false, () -> { closeSheets(); showKeys(true); }), ui.at(0, ui.px(68), 1, 0, 0));
-        quick.addView(ui.tile(R.drawable.ic_files, "Send files", false, this::pickFiles), ui.at(0, ui.px(68), 1, 8, 0));
-        quick.addView(ui.tile(R.drawable.ic_pen, "Pen bar", barOn, () -> { prefs.edit().putBoolean("bar", !barOn).putBoolean("barAway", false).apply(); closeSheets(); paint(); }), ui.at(0, ui.px(68), 1, 8, 0));
-        quick.addView(ui.tile(R.drawable.ic_leave, "Leave", false, this::leave), ui.at(0, ui.px(68), 1, 8, 0));
-        l.addView(quick, ui.at(Ui.FILL, Ui.WRAP, 0, 0, 0));
-        l.addView(ui.choices(tab, v -> { tab = v; paintPanel(); }, "Screen", "screen", "Touch", "touch", "Pen", "pen", "Share", "share"), ui.at(Ui.FILL, Ui.WRAP, 0, 0, 12));
-
-        LinearLayout page = ui.stack(true);
-        page.setMinimumHeight(ui.px(232));
-        if (tab.equals("screen")) screenPage(page); else if (tab.equals("touch")) touchPage(page); else if (tab.equals("pen")) penPage(page); else sharePage(page);
-        l.addView(page, ui.at(Ui.FILL, Ui.WRAP, 0, 0, 2));
-        stats = ui.text("", 13, Ui.SOFT);
-        l.addView(stats, ui.at(Ui.FILL, Ui.WRAP, 0, 2, 12));
-        paintStats();
-        fill(panel, l);
-    }
-
-    private void screenPage(LinearLayout l) {
+        l.setPadding(ui.px(16), ui.px(14), ui.px(16), ui.px(14));
         String show = Json.str(mac.get("show"), null);
         if (show != null) choice(l, "This screen shows", show, v -> choose("show", "show", v), "Same as the Mac", "mirror", "Extra space", "extend");
         if ("extend".equals(show) && mac.get("sizes") instanceof List && !((List<?>) mac.get("sizes")).isEmpty()) {
@@ -984,62 +964,64 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
             for (Object o : (List<?>) mac.get("sizes")) {
                 if (!(o instanceof Map)) continue;
                 int w = (int) Json.num(((Map<?, ?>) o).get("w"), 0), h = (int) Json.num(((Map<?, ?>) o).get("h"), 0);
-                if (i++ % 3 == 0) { row = ui.stack(false); l.addView(row, ui.at(Ui.FILL, Ui.WRAP, 0, 0, i == 1 ? 8 : 6)); }
-                TextView b = ui.button(w + " × " + h, 14, () -> choose("res", "size", w));
-                b.setPadding(0, 0, 0, 0);
+                if (i++ % 3 == 0) { row = ui.stack(false); l.addView(row, ui.at(Ui.FILL, Ui.WRAP, 0, 0, 6)); }
+                TextView b = small(w + " × " + h, () -> choose("res", "size", w));
                 if (w == now) ui.paint(b, Ui.GO, Ui.ON_GO);
                 row.addView(b, ui.at(0, Ui.WRAP, 1, i % 3 == 1 ? 0 : 6, 0));
             }
         }
         choice(l, "Quality", String.valueOf((int) Json.num(mac.get("quality"), 1)), v -> choose("quality", "quality", Integer.valueOf(v)), "Sharp", "0", "Balanced", "1", "Fast", "2");
-    }
-
-    private void touchPage(LinearLayout l) {
-        choice(l, "One finger", gestures.pad ? "pad" : gestures.mouseMode ? "mouse" : "touch", v -> {
+        choice(l, "One finger works like", gestures.pad ? "pad" : gestures.mouseMode ? "mouse" : "touch", v -> {
             gestures.drop();
             gestures.pad = v.equals("pad");
             gestures.mouseMode = v.equals("mouse");
             prefs.edit().putString("finger", v).apply();
             look();
             paintPanel();
-        }, "Touches", "touch", "Trackpad", "pad", "Drags", "mouse");
-        hint(l, gestures.pad ? "Slide to move the pointer, tap to click. Tap, then slide, to drag." : gestures.mouseMode ? "Sliding a finger always drags, as if holding the mouse button." : "Tap to click, slide to scroll. Hold briefly, then slide, to drag.");
+        }, "Touch", "touch", "Mouse", "mouse", "Trackpad", "pad");
         if (gestures.pad) choice(l, "Magnify", zoomName(), v -> { prefs.edit().putString("zoom", v).apply(); look(); paintPanel(); }, "1×", "1", "1.5×", "1.5", "2×", "2", "3×", "3");
-        choice(l, "Three fingers and more control", guard() ? "mac" : "tablet", v -> {
-            prefs.edit().putBoolean("guard", v.equals("mac")).apply();
-            useGuard();
-            paint();
-        }, "The Mac", "mac", "This device", "tablet");
-        if (!guard()) hint(l, "This device’s own gestures work as usual: screenshots, switching apps, home and back.");
-        else if (Catcher.canTouch()) hint(l, "This device’s own gestures are off while the Mac is on screen. Use Leave above to get out.");
-        else l.addView(ui.button("Finish setting this up…", 15, () -> openHelp(false)), ui.at(Ui.FILL, Ui.WRAP, 0, 0, 8));
-    }
-
-    private void penPage(LinearLayout l) {
         choice(l, "Pen button", String.valueOf(gestures.penButton), v -> {
             gestures.setPenButton(Integer.parseInt(v));
             prefs.edit().putInt("penButton", gestures.penButton).apply();
             paintPanel();
         }, "Right click", "0", "Eraser", "1", "Pan", "2");
-        LinearLayout r = ui.stack(false);
-        r.addView(ui.button("Test the button", 15, () -> openHelp(true)), ui.at(0, Ui.WRAP, 1, 0, 0));
-        r.addView(ui.button("Edit the pen bar", 15, () -> {
+        choice(l, "This device’s own gestures", guard() ? "off" : "on", v -> {
+            prefs.edit().putBoolean("guard", v.equals("off")).apply();
+            useGuard();
+            paint();
+        }, "Blocked", "off", "Allowed", "on");
+        if (guard() && !Catcher.canTouch()) l.addView(small("Send every gesture to the Mac…", () -> openHelp(false)), ui.at(Ui.FILL, Ui.WRAP, 0, 0, 8));
+        if (mac.get("sound") instanceof Boolean) {
+            choice(l, "Sound plays on", mac.get("sound").toString(), v -> set("sound", v.equals("true")), "Mac", "false", "This device", "true");
+            choice(l, "Clipboard", String.valueOf(mac.get("clip")), v -> set("clip", v.equals("true")), "Shared with Mac", "true", "Separate", "false");
+        }
+        l.addView(new View(this), ui.at(Ui.FILL, ui.px(8), 0, 0, 0));
+        boolean barOn = prefs.getBoolean("bar", false) && !prefs.getBoolean("barAway", false);
+        pair(l, small(barOn ? "Remove pen bar" : "Show pen bar", () -> {
+            prefs.edit().putBoolean("bar", !barOn).putBoolean("barAway", false).apply();
+            closeSheets();
+            paint();
+        }), small("Edit pen bar", () -> {
             if (!(mac.get("app") instanceof String)) return;
             editing = (String) mac.get("app");
             prefs.edit().putBoolean("bar", true).putBoolean("barAway", false).apply();
             closeSheets();
             editor.setVisibility(View.VISIBLE);
             paint();
-        }), ui.at(0, Ui.WRAP, 1, 8, 0));
-        l.addView(r, ui.at(Ui.FILL, Ui.WRAP, 0, 0, 16));
-        hint(l, "The pen bar is a strip of shortcuts beside the picture. Each Mac app keeps its own set.");
+        }));
+        pair(l, small("Send files", this::pickFiles), small("Test pen button", () -> openHelp(true)));
+        pair(l, small("Keyboard", () -> { closeSheets(); showKeys(true); }), small("Leave", this::leave));
+        stats = ui.text("", 13, Ui.SOFT);
+        l.addView(stats, ui.at(Ui.FILL, Ui.WRAP, 0, 2, 10));
+        paintStats();
+        fill(panel, l);
     }
 
-    private void sharePage(LinearLayout l) {
-        if (!(mac.get("sound") instanceof Boolean)) { hint(l, "Update Tabside on your Mac to share sound and the clipboard."); return; }
-        choice(l, "Sound plays on", mac.get("sound").toString(), v -> set("sound", v.equals("true")), "Mac", "false", "This device", "true");
-        choice(l, "Clipboard", String.valueOf(mac.get("clip")), v -> set("clip", v.equals("true")), "Shared", "true", "Separate", "false");
-        hint(l, "To send a file from another app, use Share there and pick Send to Mac.");
+    private TextView small(String name, Runnable click) {
+        TextView b = ui.button(name, 15, click);
+        b.setMinHeight(ui.px(44));
+        b.setPadding(0, 0, 0, 0);
+        return b;
     }
 
     // ---------- magnifying, when used as a trackpad ----------
@@ -1098,7 +1080,7 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
         if (testing) {
             head = heard == null ? "Press the button on your pen" : "Your pen button works";
             body = heard == null ? "Press it once now. If nothing changes here, hold the pen just above the screen and press again.\n\nStill nothing? Then the tablet is keeping the button for itself. In the tablet’s Settings, open the Lenovo Pen page and turn on remote control mode, or change what the button does there, then try again." + (hasCatcher() && !on ? " Sending every gesture to the Mac also lets Tabside hear the button sooner." : "")
-                : "Received " + heard + ". Choose what it does under Pen in the controls. Hold it while you draw, or press it once: Right click happens where the pen last was, and Eraser and Pan stay on until the next press.";
+                : "Received " + heard + ". Choose what it does under Pen button in the controls. Hold it while you draw, or press it once: Right click happens where the pen last was, and Eraser and Pan stay on until the next press.";
         } else if (on) {
             head = "Every gesture goes to your Mac";
             body = "While the Mac’s picture is on screen the tablet’s own swipes are off. To leave Tabside, open the controls from the handle on the left edge and tap Leave.";
@@ -1114,7 +1096,7 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
             act = () -> open(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
         } else {
             head = "Send every gesture to your Mac";
-            body = "The tablet acts on three-finger swipes before Tabside sees them. Android lets you change that with one switch:\n\n1. Tap Open settings.\n2. Open Tabside, under Downloaded or Installed apps.\n3. Switch it on and tap Allow.\n\nIf the switch is greyed out, tap App info below, then the three dots at the top right, then Allow restricted settings, and try again.\n\nTabside uses this only while your Mac’s picture is on screen, and cannot read other apps. If you would rather leave gestures to the tablet, choose This device under Touch in the controls and this will not come up again.";
+            body = "The tablet acts on three-finger swipes before Tabside sees them. Android lets you change that with one switch:\n\n1. Tap Open settings.\n2. Open Tabside, under Downloaded or Installed apps.\n3. Switch it on and tap Allow.\n\nIf the switch is greyed out, tap App info below, then the three dots at the top right, then Allow restricted settings, and try again.\n\nTabside uses this only while your Mac’s picture is on screen, and cannot read other apps. If you would rather leave gestures to the tablet, choose Allowed in the controls and this will not come up again.";
             sure = "Open settings";
             act = () -> open(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
         }

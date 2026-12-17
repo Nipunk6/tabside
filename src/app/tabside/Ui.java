@@ -8,7 +8,6 @@ import android.graphics.drawable.RippleDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -67,24 +66,6 @@ final class Ui {
         return t;
     }
 
-    /** A square-ish button with a picture above its name. */
-    View tile(int icon, String name, boolean on, Runnable click) {
-        LinearLayout l = stack(true);
-        l.setGravity(Gravity.CENTER);
-        ImageView i = new ImageView(c);
-        i.setImageDrawable(c.getDrawable(icon).mutate());
-        i.setColorFilter(on ? ON_GO : TEXT);
-        l.addView(i, at(px(24), px(24), 0, 0, 0));
-        TextView t = text(name, 12.5f, on ? ON_GO : TEXT);
-        t.setGravity(Gravity.CENTER);
-        t.setSingleLine(true);
-        l.addView(t, at(FILL, WRAP, 0, 0, 6));
-        l.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), box(on ? GO : BUTTON, 12, 0), box(0xFFFFFFFF, 12, 0)));
-        l.setContentDescription(name);
-        l.setOnClickListener(v -> click.run());
-        return l;
-    }
-
     LinearLayout stack(boolean down) {
         LinearLayout l = new LinearLayout(c);
         l.setOrientation(down ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
@@ -108,7 +89,7 @@ final class Ui {
             String value = pairs[i + 1];
             TextView b = button(pairs[i], 15, () -> pick.pick(value));
             boolean on = value.equals(now);
-            b.setMinHeight(px(44));
+            b.setMinHeight(px(42));
             b.setPadding(px(2), 0, px(2), 0);
             b.setSelected(on);
             paint(b, on ? CHOSEN : BG, TEXT);
