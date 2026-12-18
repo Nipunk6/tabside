@@ -46,7 +46,7 @@ final class Bar extends ViewGroup {
         add("zoomin", "Zoom +", "Equal", "meta"); add("zoomout", "Zoom −", "Minus", "meta"); add("fit", "Fit", "Digit0", "meta");
         add("mission", "Mission", "w:up"); add("windows", "Windows", "w:down"); add("desktop", "Desktop", "w:desktop"); add("apps", "Apps", "w:apps");
         add("notes", "Notices", "w:notes"); add("pageback", "◀ Page", "w:back"); add("pagenext", "Page ▶", "w:forward");
-        add("spaceleft", "◀ Space", "ArrowLeft", "ctrl"); add("spaceright", "Space ▶", "ArrowRight", "ctrl");
+        add("spaceleft", "◀ Space", "w:right"); add("spaceright", "Space ▶", "w:left");      // a swipe to the left pulls in the space on the right
         add("shift", "Shift", "ShiftLeft", "hold"); add("alt", "Option", "AltLeft", "hold"); add("meta", "Cmd", "MetaLeft", "hold");
         add("ctrl", "Control", "ControlLeft", "hold"); add("space", "Pan", "Space", "hold");
         // The Mac's own top row
