@@ -81,7 +81,7 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
     private SurfaceView picture;
     private Stage stage;
     private View grip;
-    private Bar bar;
+    private Bar bar, keysBar;
     private TypeBox typing;
     private LinearLayout cover, found, askBox;
     private TextView title, text, go, scanGo, note, stats;
@@ -217,6 +217,7 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
         closeScan();
         gestures.drop();
         bar.release();
+        keysBar.release();
         link.stop();
         files.linked(false);
         sound.stop();
@@ -718,9 +719,13 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
         grip = handle;
         root.addView(grip, at(ui.px(36), ui.px(96), Gravity.CENTER_VERTICAL | Gravity.LEFT));
 
-        bar = new Bar(this, ui, m -> link.send(m), prefs);
+        bar = new Bar(this, ui, m -> link.send(m), prefs, "bar", "Pen", false, 1, 0.5f);
         bar.setVisibility(View.GONE);
-        root.addView(bar, at(Ui.WRAP, Ui.WRAP, Gravity.TOP | Gravity.RIGHT));
+        root.addView(bar, at(Ui.WRAP, Ui.WRAP, Gravity.TOP | Gravity.LEFT));
+        // The Mac's top row and the gestures one hand cannot make. Across the top by default.
+        keysBar = new Bar(this, ui, m -> link.send(m), prefs, "keys", "Keys", true, 0.5f, 0);
+        keysBar.setVisibility(View.GONE);
+        root.addView(keysBar, at(Ui.WRAP, Ui.WRAP, Gravity.TOP | Gravity.LEFT));
 
         keyRow = ui.stack(false);
         keyRow.setPadding(ui.px(8), ui.px(8), ui.px(8), ui.px(8));
@@ -937,6 +942,10 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
         if (!barOn) bar.release();
         bar.setVisibility(barOn ? View.VISIBLE : View.GONE);
         if (barOn) bar.show((String) mac.get("bar"));
+        boolean keysOn = live && prefs.getBoolean("keys", false);
+        if (!keysOn) keysBar.release();
+        keysBar.setVisibility(keysOn ? View.VISIBLE : View.GONE);
+        if (keysOn) keysBar.show(Bar.MAC_KEYS);
         if (panel.getVisibility() == View.VISIBLE) paintPanel();
         if (editor.getVisibility() == View.VISIBLE) paintEditor();
         if (help.getVisibility() == View.VISIBLE) paintHelp();
@@ -1022,6 +1031,12 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
             choice(l, "Clipboard", String.valueOf(mac.get("clip")), v -> set("clip", v.equals("true")), "Shared with Mac", "true", "Separate", "false");
         }
         l.addView(new View(this), ui.at(Ui.FILL, ui.px(8), 0, 0, 0));
+        boolean keysOn = prefs.getBoolean("keys", false) && !prefs.getBoolean("keysAway", false);
+        l.addView(small(keysOn ? "Hide Mac keys" : "Show Mac keys", () -> {
+            prefs.edit().putBoolean("keys", !keysOn).putBoolean("keysAway", false).apply();
+            closeSheets();
+            paint();
+        }), ui.at(Ui.FILL, Ui.WRAP, 0, 0, 8));
         boolean barOn = prefs.getBoolean("bar", false) && !prefs.getBoolean("barAway", false);
         pair(l, small(barOn ? "Remove pen bar" : "Show pen bar", () -> {
             prefs.edit().putBoolean("bar", !barOn).putBoolean("barAway", false).apply();
