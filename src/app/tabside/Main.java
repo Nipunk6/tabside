@@ -227,7 +227,7 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
         pinned = false;         // once out of sight we are not pinned any more, however that came about
     }
 
-    @Override protected void onDestroy() { super.onDestroy(); main.removeCallbacksAndMessages(null); video.close(); files.close(); sound.stop(); clips.removePrimaryClipChangedListener(clipWatch); if (Catcher.front == this) { Catcher.front = null; if (Catcher.it != null) Catcher.it.hold(false, false); } }
+    @Override protected void onDestroy() { super.onDestroy(); main.removeCallbacksAndMessages(null); video.close(); files.close(); sound.stop(); clips.removePrimaryClipChangedListener(clipWatch); if (Catcher.front == this) { Catcher.front = null; if (Catcher.it != null) Catcher.it.hold(false, false, false); } }
 
     @Override public void onWindowFocusChanged(boolean has) { super.onWindowFocusChanged(has); focused = has; if (has) { fullScreen(); applyGuard(); shareClip(); } catchTouches(); }
 
@@ -329,7 +329,7 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
     private void catchTouches() {
         if (Catcher.it == null || Catcher.front != this) return;
         boolean live = focused && state.equals("open") && cfgW > 0, all = live && guard() && ime == 0;      // the on-screen keyboard needs the tablet to work as usual
-        try { if (Catcher.it.hold(all, live) && !all) endCaught(); } catch (RuntimeException e) { tell("catching failed: " + e); }
+        try { if (Catcher.it.hold(all, live && ime == 0, live) && !all) endCaught(); } catch (RuntimeException e) { tell("catching failed: " + e); }
     }
 
     void catcherChanged(boolean on) {
@@ -367,7 +367,9 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
         }
         if (lastCaught != null) lastCaught.recycle();
         lastCaught = a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL ? null : MotionEvent.obtain(e);
-        dispatchTouchEvent(e);
+        if (a == MotionEvent.ACTION_DOWN && e.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER) caughtDowns++;
+        inCaught = true;
+        try { dispatchTouchEvent(e); } finally { inCaught = false; }
     }
 
     // For the Mac's log.
@@ -463,7 +465,26 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
         paintHelp();
     }
 
-    @Override public boolean dispatchTouchEvent(MotionEvent e) { listen(e); return super.dispatchTouchEvent(e); }
+    @Override public boolean dispatchTouchEvent(MotionEvent e) {
+        listen(e);
+        if (!inCaught && e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            windowDowns++;
+            int f = e.getFlags();       // 1 and 2: another app's window lies over this one
+            tellOnce("touch the usual way: tool " + e.getToolType(0) + ", from " + (e.getDevice() == null ? "?" : e.getDevice().getName()) + ((f & 3) != 0 ? ", covered by another window" : ""));
+        }
+        return super.dispatchTouchEvent(e);
+    }
+
+    private boolean inCaught;
+    private int windowDowns, caughtDowns;
+
+    /** For the Mac's log: where finger touches came from in the last few seconds, and how many were taken for a palm. */
+    private void reportTouches() {
+        if (windowDowns + caughtDowns + gestures.palms == 0) return;
+        tell(String.format(Locale.ROOT, "own gestures %s: %d touches the usual way, %d through the takeover, %d taken for a palm%s",
+            guard() ? "blocked" : "allowed", windowDowns, caughtDowns, gestures.palms, gestures.palms > 0 ? " (" + gestures.palmWhy + ")" : ""));
+        windowDowns = caughtDowns = gestures.palms = 0;
+    }
     @Override public boolean dispatchGenericMotionEvent(MotionEvent e) { listen(e); return super.dispatchGenericMotionEvent(e); }
 
     /** For the Mac's log, so that a pen or tablet that behaves differently can be understood from there. */
@@ -991,6 +1012,7 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
         }, "Right click", "0", "Eraser", "1", "Pan", "2");
         choice(l, "This device’s own gestures", guard() ? "off" : "on", v -> {
             prefs.edit().putBoolean("guard", v.equals("off")).apply();
+            tell("own gestures " + (guard() ? "blocked" : "allowed") + ", gesture service " + (Catcher.canTouch() ? "running" : "not running"));
             useGuard();
             paint();
         }, "Blocked", "off", "Allowed", "on");
@@ -1254,6 +1276,7 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
             if (tries > 2) { tries = 0; link.restart(); } else video.revive();
         }
         if (ticks % 2 == 0) { fps = video.shown - secondShown; secondShown = video.shown; paintStats(); }
+        if (ticks % 20 == 0 && live) reportTouches();
         if (ticks % 20 == 0 && live) {
             link.send(Json.of("t", "stats", "player", "app", "fps", Math.round((video.shown - statShown) / 10f), "delay", Math.round(video.delay), "link", Math.round(link.rtt), "late", worst, "via", radio()));
             worst = 0;

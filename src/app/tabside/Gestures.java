@@ -125,7 +125,11 @@ final class Gestures {
     // ---------- fingers ----------
 
     void down(int pointer, float x, float y, double at, float size) {
-        if (isPalm(at, size)) return;
+        if (isPalm(at, size)) {
+            palms++;
+            palmWhy = penDown ? "pen touching" : at - penAt < 800 ? "pen near" : "large touch " + Math.round(size);
+            return;
+        }
         fingers.put(pointer, new P(x, y));
         int n = fingers.size();
         if (n == 1) begin(x, y, at);
@@ -427,6 +431,8 @@ final class Gestures {
     // ---------- pen ----------
 
     private double penAt = -1e9, stirredAt = -1e9;
+    int palms;                  // fingers taken for a resting hand, for the Mac's log
+    String palmWhy = "";
     private float restX, restY;
     private boolean penNear, penDown, penErasing, penPanning;
     private int penB;

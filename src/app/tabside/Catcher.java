@@ -21,7 +21,8 @@ public final class Catcher extends AccessibilityService {
     static Catcher it;                  // running, because the person switched it on in Settings
     static Main front;
 
-    private boolean taking, listening;
+    private int taking;
+    private boolean listening;
 
     static boolean canTouch() { return it != null && Build.VERSION.SDK_INT >= NEEDS; }
 
@@ -32,21 +33,26 @@ public final class Catcher extends AccessibilityService {
         super.onDestroy();
     }
 
-    /** Returns whether anything changed. */
-    boolean hold(boolean touches, boolean buttons) {
-        if (touches == taking && buttons == listening) return false;
+    /**
+     * Fingers and pen, the pen alone, or neither. With the pen alone, fingers go the usual way and the tablet's own
+     * gestures keep working; a hovering pen then cannot hold fingers up on their way to the app either.
+     * Returns whether anything changed.
+     */
+    boolean hold(boolean touches, boolean pen, boolean buttons) {
+        int sources = touches ? InputDevice.SOURCE_TOUCHSCREEN | InputDevice.SOURCE_STYLUS : pen ? InputDevice.SOURCE_STYLUS : 0;
+        if (sources == taking && buttons == listening) return false;
         AccessibilityServiceInfo info = getServiceInfo();
         if (info == null) return false;
-        if (Build.VERSION.SDK_INT >= NEEDS) info.setMotionEventSources(touches ? InputDevice.SOURCE_TOUCHSCREEN | InputDevice.SOURCE_STYLUS : 0);
+        if (Build.VERSION.SDK_INT >= NEEDS) info.setMotionEventSources(sources);
         int keys = AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS;
         info.flags = buttons ? info.flags | keys : info.flags & ~keys;
         setServiceInfo(info);
-        taking = touches;
+        taking = sources;
         listening = buttons;
         return true;
     }
 
-    @Override public void onMotionEvent(MotionEvent e) { if (taking && front != null) front.caught(e); }
+    @Override public void onMotionEvent(MotionEvent e) { if (taking != 0 && front != null) front.caught(e); }
     @Override protected boolean onKeyEvent(KeyEvent e) { return front != null && front.penKey(e); }
     @Override public void onAccessibilityEvent(AccessibilityEvent e) { }
     @Override public void onInterrupt() { }
