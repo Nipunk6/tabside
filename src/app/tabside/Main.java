@@ -85,6 +85,7 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
     private Bar bar, keysBar;
     private int[] room = new int[4];        // left, right, top, bottom: kept by the strips
     private String lastShape = "";
+    private float leanX = 0.5f, leanY = 0.5f;      // which way the picture leans when it has room to spare
     private int sizeSent;
 
     /**
@@ -101,6 +102,8 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
         for (Bar b : all) if (b.getVisibility() == View.VISIBLE && b.across()) { int e = side(b.edge()); b.place(from, now[e], length, w, h); now[e] += b.band(length); }
         if (Arrays.equals(now, room)) return;
         room = now;
+        leanX = now[0] > 0 && now[1] == 0 ? 0 : now[1] > 0 && now[0] == 0 ? 1 : 0.5f;
+        leanY = now[2] > 0 && now[3] == 0 ? 0 : now[3] > 0 && now[2] == 0 ? 1 : 0.5f;
         FrameLayout.LayoutParams p = (FrameLayout.LayoutParams) world.getLayoutParams();
         p.leftMargin = now[0];
         p.rightMargin = now[1];
@@ -110,6 +113,7 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
         FrameLayout.LayoutParams g = (FrameLayout.LayoutParams) grip.getLayoutParams();
         g.leftMargin = now[0];
         grip.setLayoutParams(g);
+        layoutPicture();            // at once, rather than after the views have moved: no frame with the picture cut off
     }
 
     private static int side(String edge) { return edge.equals("left") ? 0 : edge.equals("right") ? 1 : edge.equals("top") ? 2 : 3; }
@@ -159,6 +163,7 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
         super.onCreate(b);
         prefs = getSharedPreferences("tabside", MODE_PRIVATE);
         rememberCrashes();
+        watch();
         ui = new Ui(this);
         for (String m : new String[] {"ctrl", "alt", "meta", "shift"}) mods.put(m, false);
         gestures = new Gestures(this);
@@ -198,10 +203,52 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
     }
 
     /** Should the app fail, the reason goes to the Mac's log at the next connection. */
+    // ---------- a watchdog ----------
+
+    private static volatile long beat;
+    private static Thread watcher;
+
+    /**
+     * If the screen's thread stops for 2 seconds, gives every touch back to the tablet, so its own "app isn't responding"
+     * message can be answered, and keeps where the thread was stuck for the Mac's log. Takes them again once it moves.
+     */
+    private void watch() {
+        Runnable tick = new Runnable() {
+            @Override public void run() { beat = SystemClock.uptimeMillis(); main.postDelayed(this, 400); }
+        };
+        main.post(tick);
+        if (watcher != null) return;
+        SharedPreferences p = prefs;
+        watcher = new Thread(() -> {
+            boolean let = false;
+            while (true) {
+                try { Thread.sleep(500); } catch (InterruptedException e) { return; }
+                long late = SystemClock.uptimeMillis() - beat;
+                Catcher c = Catcher.it;
+                if (late > 2000 && !let && c != null && c.taking()) {
+                    let = true;
+                    Catcher.letGo();
+                    StringBuilder b = new StringBuilder("for " + late + " ms at");
+                    for (StackTraceElement s : Looper.getMainLooper().getThread().getStackTrace()) { b.append(" | ").append(s); if (b.length() > 1400) break; }
+                    p.edit().putString("froze", b.toString()).commit();
+                } else if (late < 1000 && let) {
+                    let = false;
+                    Main f = Catcher.front;
+                    if (f != null) f.main.post(f::catchTouches);        // moving again: take them back
+                }
+            }
+        }, "watchdog");
+        watcher.setDaemon(true);
+        watcher.start();
+    }
+
     private void rememberCrashes() {
         Thread.UncaughtExceptionHandler usual = Thread.getDefaultUncaughtExceptionHandler();
         SharedPreferences p = prefs;
         Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+            // First of all, give the touch screen back: Android keeps a crashed app alive while it shows its message,
+            // and the message cannot be tapped while the takeover still holds every touch.
+            Catcher.letGo();
             String why = android.util.Log.getStackTraceString(e);
             p.edit().putString("crash", why.substring(0, Math.min(1500, why.length())).replaceAll("\\s*\n\\s*", " | ")).commit();
             if (usual != null) usual.uncaughtException(t, e);
@@ -557,6 +604,8 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
         tell(b.toString());
         String crash = prefs.getString("crash", null);
         if (crash != null) { tell("the app had failed: " + crash); prefs.edit().remove("crash").apply(); }
+        String froze = prefs.getString("froze", null);
+        if (froze != null) { tell("the app had frozen: " + froze); prefs.edit().remove("froze").apply(); }
     }
 
     private String version() {
@@ -781,11 +830,11 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
         grip = handle;
         root.addView(grip, at(ui.px(36), ui.px(96), Gravity.CENTER_VERTICAL | Gravity.LEFT));
 
-        bar = new Bar(this, ui, m -> link.send(m), prefs, "bar", "pen", "pen bar", "right", this::dock, this::sendSize);
+        bar = new Bar(this, ui, m -> link.send(m), prefs, "bar", "pen", "pen bar", "right", this::dock, this::sendSize, () -> openEditor(false));
         bar.setVisibility(View.GONE);
         root.addView(bar, at(Ui.WRAP, Ui.WRAP, Gravity.TOP | Gravity.LEFT));
         // The Mac's top row and the gestures one hand cannot make. Across the top by default.
-        keysBar = new Bar(this, ui, m -> link.send(m), prefs, "keys", "keys", "Mac keys", "top", this::dock, this::sendSize);
+        keysBar = new Bar(this, ui, m -> link.send(m), prefs, "keys", "keys", "Mac keys", "top", this::dock, this::sendSize, () -> openEditor(true));
         keysBar.setVisibility(View.GONE);
         root.addView(keysBar, at(Ui.WRAP, Ui.WRAP, Gravity.TOP | Gravity.LEFT));
         root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> { if (r - l != or - ol || b - t != ob - ot) main.post(this::dock); });
@@ -951,8 +1000,12 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
 
     // ---------- painting ----------
 
+    /** The room for the picture: the screen less what the strips keep. Known before the views have moved. */
+    private int roomW() { return root.getWidth() > 0 ? root.getWidth() - room[0] - room[1] : stage.getWidth(); }
+    private int roomH() { return root.getHeight() > 0 ? root.getHeight() - room[2] - room[3] : stage.getHeight(); }
+
     private void layoutPicture() {
-        int w = stage.getWidth(), h = stage.getHeight();
+        int w = roomW(), h = roomH();
         if (w == 0 || h == 0 || cfgW == 0) return;
         float k = Math.min((float) w / cfgW, (float) h / cfgH);
         // Within a pixel or two of the full screen, fill it: the edges were only lost to rounding.
@@ -1008,7 +1061,7 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
         boolean keysOn = live && prefs.getBoolean("keys", false);
         if (!keysOn) keysBar.release();
         keysBar.setVisibility(keysOn ? View.VISIBLE : View.GONE);
-        if (keysOn) keysBar.show(Bar.MAC_KEYS);
+        if (keysOn) keysBar.show(prefs.getString("keysItems", Bar.MAC_KEYS));
         dock();
         // Switching to extend, or showing or removing a strip, may change the shape of the room for the picture. A pen bar
         // that changes with the Mac app does not: the Mac would have to set up its display again each time.
@@ -1112,11 +1165,7 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
             paint();
         }), small("Edit pen bar", () -> {
             if (!(mac.get("app") instanceof String)) return;
-            editing = (String) mac.get("app");
-            prefs.edit().putBoolean("bar", true).putBoolean("barAway", false).apply();
-            closeSheets();
-            editor.setVisibility(View.VISIBLE);
-            paint();
+            openEditor(false);
         }));
         pair(l, small("Send files", this::pickFiles), small("Test pen button", () -> openHelp(true)));
         pair(l, small("Keyboard", () -> { closeSheets(); showKeys(true); }), small("Leave", this::leave));
@@ -1145,17 +1194,21 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
     private void look() {
         float z = 1;
         if (gestures.pad) try { z = Float.parseFloat(zoomName()); } catch (NumberFormatException ignored) { }
-        float w = showW * z, h = showH * z, x = shift(gestures.spotX(), w, stage.getWidth()), y = shift(gestures.spotY(), h, stage.getHeight());
+        int sw = roomW(), sh = roomH();
+        float w = showW * z, h = showH * z, x = shift(gestures.spotX(), w, sw), y = shift(gestures.spotY(), h, sh);
+        // Smaller than its room, it sits against a strip rather than leaving a black gap beside it.
+        if (w < sw) x += (sw - w) * (leanX - 0.5f);
+        if (h < sh) y += (sh - h) * (leanY - 0.5f);
         picture.setScaleX(z);
         picture.setScaleY(z);
         picture.setTranslationX(x);
         picture.setTranslationY(y);
         // Where the picture's corners are now, also outside the screen.
-        gestures.left = ((stage.getWidth() - w) / 2 + x) / ui.dp;
-        gestures.top = ((stage.getHeight() - h) / 2 + y) / ui.dp;
+        gestures.left = ((sw - w) / 2 + x) / ui.dp;
+        gestures.top = ((sh - h) / 2 + y) / ui.dp;
         gestures.width = Math.max(1, w / ui.dp);
         gestures.height = Math.max(1, h / ui.dp);
-        gestures.screen = stage.getWidth() / ui.dp;
+        gestures.screen = sw / ui.dp;
     }
 
     private static float shift(double at, float size, float room) {
@@ -1228,15 +1281,17 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
     private String editing = "";
 
     private void paintEditor() {
-        if (!editing.equals(mac.get("app"))) { closeSheets(); return; }     // you switched to another app on the Mac
-        String items = Json.str(mac.get("bar"), "");
+        boolean keys = editing.equals(KEYS);
+        if (!keys && !editing.equals(mac.get("app"))) { closeSheets(); return; }     // you switched to another app on the Mac
+        String items = keys ? prefs.getString("keysItems", Bar.MAC_KEYS) : Json.str(mac.get("bar"), "");
         List<String> chosen = java.util.Arrays.asList(items.split(","));
         LinearLayout l = ui.stack(true);
         l.setPadding(ui.px(20), ui.px(20), ui.px(20), ui.px(20));
-        TextView h = ui.text("Pen bar for " + Json.str(mac.get("appName"), "this app"), 20, Ui.TEXT);
+        TextView h = ui.text(keys ? "Mac keys" : "Pen bar for " + Json.str(mac.get("appName"), "this app"), 20, Ui.TEXT);
         h.setTypeface(Typeface.DEFAULT_BOLD);
         l.addView(h);
-        l.addView(ui.text("Tap to add or remove. Each Mac app keeps its own set. Tap Shift, Option, Cmd or Pan once to keep it on, or hold it down while you draw.", 15, Ui.SOFT), ui.at(Ui.FILL, Ui.WRAP, 0, 0, 4));
+        l.addView(ui.text(keys ? "Tap to add or remove. These stay the same in every Mac app, and are kept on this tablet."
+            : "Tap to add or remove. Each Mac app keeps its own set. Tap Shift, Option, Cmd or Pan once to keep it on, or hold it down while you draw.", 15, Ui.SOFT), ui.at(Ui.FILL, Ui.WRAP, 0, 0, 4));
         LinearLayout row = null;
         int i = 0;
         for (Map.Entry<String, String[]> e : Bar.ACTIONS.entrySet()) {
@@ -1247,13 +1302,27 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
             row.addView(b, ui.at(0, Ui.WRAP, 1, i++ % 6 == 0 ? 0 : 8, 0));
         }
         LinearLayout r = ui.stack(false);
-        r.addView(ui.button("Reset", 15, () -> link.send(Json.of("t", "bar", "app", editing, "items", "default"))), ui.at(0, Ui.WRAP, 1, 0, 0));
+        r.addView(ui.button("Reset", 15, () -> {
+            if (keys) { prefs.edit().remove("keysItems").apply(); paint(); } else link.send(Json.of("t", "bar", "app", editing, "items", "default"));
+        }), ui.at(0, Ui.WRAP, 1, 0, 0));
         r.addView(ui.button("Done", 15, this::closeSheets), ui.at(0, Ui.WRAP, 1, 8, 0));
         l.addView(r, ui.at(Ui.FILL, Ui.WRAP, 0, 0, 20));
         fill(editor, l);
     }
 
+    /** The pen bar's buttons belong to the Mac app in front, and the Mac keeps them. The Mac keys are the same everywhere and kept here. */
+    private void openEditor(boolean keys) {
+        editing = keys ? KEYS : Json.str(mac.get("app"), "");
+        prefs.edit().putBoolean(keys ? "keys" : "bar", true).putBoolean(keys ? "keysAway" : "barAway", false).apply();
+        closeSheets();
+        editor.setVisibility(View.VISIBLE);
+        paint();
+    }
+
+    private static final String KEYS = "\u0000keys";      // no Mac app is called that
+
     private void barItems(String items) {
+        if (editing.equals(KEYS)) { prefs.edit().putString("keysItems", items).apply(); paint(); return; }
         link.send(Json.of("t", "bar", "app", editing, "items", items));
         mac.put("bar", items);
         paint();

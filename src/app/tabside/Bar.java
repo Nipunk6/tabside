@@ -68,14 +68,14 @@ final class Bar extends ViewGroup {
     private final Out out;
     private final SharedPreferences saved;
     private final String name, tab, title;
-    private final Runnable changed, moved;
+    private final Runnable changed, moved, edit;
     private final Map<String, Cell> latched = new LinkedHashMap<>();
     private String items = "", edge, drawn;
     private int size, per = 1;
     private boolean folded, setting;
 
     /** name: what its settings are saved under ("bar" for the pen bar); tab: the icon left when folded away. */
-    Bar(Context c, Ui ui, Out out, SharedPreferences saved, String name, String tab, String title, String edge, Runnable changed, Runnable moved) {
+    Bar(Context c, Ui ui, Out out, SharedPreferences saved, String name, String tab, String title, String edge, Runnable changed, Runnable moved, Runnable edit) {
         super(c);
         this.ui = ui;
         this.out = out;
@@ -85,6 +85,7 @@ final class Bar extends ViewGroup {
         this.title = title;
         this.changed = changed;
         this.moved = moved;
+        this.edit = edit;
         String was = saved.getString(name + "Edge", name.equals("bar") && saved.getBoolean("barLeft", false) ? "left" : edge);
         this.edge = Arrays.asList(EDGES).contains(was) ? was : edge;
         size = Math.max(0, Math.min(SIZES.length - 1, saved.getInt(name + "Size", 2)));
@@ -110,6 +111,7 @@ final class Bar extends ViewGroup {
             for (String e : EDGES) l.add(new String[] {"edge:" + e, "to" + e, "Put it on the " + e});
             l.add(new String[] {"smaller", "minus", "Smaller buttons"});
             l.add(new String[] {"bigger", "plus", "Bigger buttons"});
+            l.add(new String[] {"change", "edit", "Choose its buttons"});
             l.add(new String[] {"fold", "hide", "Hide it"});
             l.add(new String[] {"done", "done", "Done"});
             return l;
@@ -122,7 +124,7 @@ final class Bar extends ViewGroup {
 
     /** {buttons per line, lines, thickness, length} along an edge this long, in pixels. */
     private int[] measure(int length) {
-        int n = folded ? 1 : Math.max(cells().size(), 8), b = button(), gap = ui.px(GAP), pad = ui.px(PAD);
+        int n = folded ? 1 : Math.max(cells().size(), 10), b = button(), gap = ui.px(GAP), pad = ui.px(PAD);
         // Opening the choices does not change its thickness, so the picture does not jump.
         int per = Math.max(3, (length - 2 * ui.px(MARGIN) - 2 * pad + gap) / (b + gap));
         int lines = (n + per - 1) / per, inLine = Math.min(cells().size(), per);
@@ -254,14 +256,18 @@ final class Bar extends ViewGroup {
             pen.setStrokeJoin(Paint.Join.ROUND);
         }
 
-        void look(boolean held) { this.held = held; invalidate(); }
+        /** Pressed or not. The background is set here, never while drawing: that would ask for another drawing, for ever. */
+        void look(boolean held) {
+            this.held = held;
+            face.setColor(held ? Ui.GO : on ? 0x3DFFFFFF : quiet ? 0 : 0x12FFFFFF);
+            face.setStroke(quiet || held ? 0 : Math.max(1, ui.px(1)), 0x10FFFFFF);
+            invalidate();
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int ow, int oh) { face.setCornerRadius(w * 0.32f); look(held); }
 
         @Override protected void onDraw(Canvas c) {
             float b = getWidth();
-            face.setCornerRadius(b * 0.32f);
-            int fill = held ? Ui.GO : on ? 0x3DFFFFFF : quiet ? 0 : 0x12FFFFFF;
-            face.setColor(fill);
-            face.setStroke(quiet || held ? 0 : Math.max(1, ui.px(1)), 0x10FFFFFF);
             super.onDraw(c);
             if (picture == null) return;
             int colour = held ? Ui.ON_GO : quiet ? 0xB3FFFFFF : 0xFFFFFFFF;
@@ -286,14 +292,18 @@ final class Bar extends ViewGroup {
         Cell b = new Cell(icon, says);
         if (what.equals("grip") || what.equals("open")) {
             b.quiet = what.equals("grip");
+            b.look(false);
             b.setOnTouchListener(mover(what.equals("open") ? () -> fold(false) : null));
             return b;
         }
-        if (what.startsWith("key:")) return key(b, what.substring(4));
+        if (what.startsWith("key:")) { b.look(false); return key(b, what.substring(4)); }
         b.quiet = true;
         b.on = what.equals("edge:" + edge);
+        b.look(false);
         if ((what.equals("smaller") && size == 0) || (what.equals("bigger") && size == SIZES.length - 1)) b.setEnabled(false);
-        b.setOnClickListener(v -> {
+        // Never rebuilt while a touch on it is still being handled: that comes after.
+        b.setOnClickListener(v -> post(() -> {
+            if (what.equals("change")) { setting = false; draw(); edit.run(); return; }
             if (what.equals("set")) setting = true;
             else if (what.equals("done")) setting = false;
             else if (what.equals("fold")) { fold(true); return; }
@@ -301,7 +311,7 @@ final class Bar extends ViewGroup {
             else if (what.equals("bigger")) setSize(1);
             else if (what.startsWith("edge:")) setEdge(what.substring(5));
             draw();
-        });
+        }));
         return b;
     }
 
@@ -320,7 +330,7 @@ final class Bar extends ViewGroup {
     @SuppressLint("ClickableViewAccessibility")
     private View key(Cell b, String id) {
         boolean hold = has(id, "hold");
-        if (latched.containsKey(id)) { latched.put(id, b); b.held = true; }
+        if (latched.containsKey(id)) { latched.put(id, b); b.look(true); }
         b.setOnTouchListener(new OnTouchListener() {
             long at;
             final Runnable again = new Runnable() {
@@ -375,7 +385,9 @@ final class Bar extends ViewGroup {
                         setTranslationX(0);
                         setTranslationY(0);
                         setElevation(ui.px(8));
-                        if (!moving) { if (tap != null && e.getActionMasked() == MotionEvent.ACTION_UP) tap.run(); return true; }
+                        // A cancelled touch goes nowhere. Rebuilding the strip now would cancel this very touch again.
+                        if (e.getActionMasked() != MotionEvent.ACTION_UP) return true;
+                        if (!moving) { if (tap != null) post(tap); return true; }
                         View all = (View) getParent();
                         int[] o = new int[2];
                         all.getLocationOnScreen(o);
@@ -383,7 +395,8 @@ final class Bar extends ViewGroup {
                         float[] near = {x, all.getWidth() - x, y, all.getHeight() - y};
                         int best = 0;
                         for (int i = 1; i < 4; i++) if (near[i] < near[best]) best = i;
-                        setEdge(EDGES[best]);
+                        String to = EDGES[best];
+                        post(() -> setEdge(to));
                         return true;
                     default:
                         return true;

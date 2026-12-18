@@ -38,7 +38,7 @@ public final class Catcher extends AccessibilityService {
      * gestures keep working; a hovering pen then cannot hold fingers up on their way to the app either.
      * Returns whether anything changed.
      */
-    boolean hold(boolean touches, boolean pen, boolean buttons) {
+    synchronized boolean hold(boolean touches, boolean pen, boolean buttons) {
         int sources = touches ? InputDevice.SOURCE_TOUCHSCREEN | InputDevice.SOURCE_STYLUS : pen ? InputDevice.SOURCE_STYLUS : 0;
         if (sources == taking && buttons == listening) return false;
         AccessibilityServiceInfo info = getServiceInfo();
@@ -52,7 +52,19 @@ public final class Catcher extends AccessibilityService {
         return true;
     }
 
-    @Override public void onMotionEvent(MotionEvent e) { if (taking != 0 && front != null) front.caught(e); }
+    /** Gives every touch and key back to the tablet at once. Safe from any thread: used when the app crashes or freezes. */
+    static void letGo() {
+        Catcher c = it;
+        if (c == null) return;
+        try { c.hold(false, false, false); } catch (Throwable ignored) { }
+    }
+
+    boolean taking() { return taking != 0 || listening; }
+
+    @Override public void onMotionEvent(MotionEvent e) {
+        if (front != null) { if (taking != 0) front.caught(e); }
+        else letGo();           // nobody to hand them to: never keep touches from the tablet
+    }
     @Override protected boolean onKeyEvent(KeyEvent e) { return front != null && front.penKey(e); }
     @Override public void onAccessibilityEvent(AccessibilityEvent e) { }
     @Override public void onInterrupt() { }
