@@ -94,7 +94,7 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
      */
     private void dock() {
         int w = root.getWidth(), h = root.getHeight();
-        if (w == 0 || h == 0) return;
+        if (w == 0 || h == 0 || !liveNow) return;
         int[] now = new int[4];
         Bar[] all = {keysBar, bar};
         for (Bar b : all) if (b.getVisibility() == View.VISIBLE && !b.across()) { int e = side(b.edge()); b.place(0, now[e], h, w, h); now[e] += b.band(h); }
@@ -125,12 +125,22 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
 
     private volatile int[] helloSize;
 
-    private final Runnable sizeLater = () -> {
-        int[] s = sizeNow();
-        helloSize = s;
-        if (!Main.this.state.equals("open") || s[0] * 100000 + s[1] == sizeSent) return;
-        sizeSent = s[0] * 100000 + s[1];
-        link.send(Json.of("t", "size", "w", s[0], "h", s[1]));
+    private boolean liveNow;
+    private long sizeAt;
+
+    private final Runnable sizeLater = new Runnable() {
+        @Override public void run() {
+            if (!liveNow) return;           // asked again once the picture is back
+            int[] s = sizeNow();
+            helloSize = s;
+            if (s[0] * 100000 + s[1] == sizeSent) return;
+            // The Mac needs a few seconds to set up a display. Never ask more often than that.
+            long wait = sizeAt + 4000 - SystemClock.uptimeMillis();
+            if (wait > 0) { main.postDelayed(this, wait); return; }
+            sizeAt = SystemClock.uptimeMillis();
+            sizeSent = s[0] * 100000 + s[1];
+            link.send(Json.of("t", "size", "w", s[0], "h", s[1]));
+        }
     };
 
     private void sendSize() { main.removeCallbacks(sizeLater); main.postDelayed(sizeLater, 600); }
@@ -1068,11 +1078,15 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
         if (!keysOn) keysBar.release();
         keysBar.setVisibility(keysOn ? View.VISIBLE : View.GONE);
         if (keysOn) keysBar.show(prefs.getString("keysItems", Bar.MAC_KEYS));
-        dock();
-        // Switching to extend, or showing or removing a strip, may change the shape of the room for the picture. A pen bar
-        // that changes with the Mac app does not: the Mac would have to set up its display again each time.
-        String shape = mac.get("show") + "," + barOn + "," + keysOn;
-        if (!shape.equals(lastShape)) { lastShape = shape; sendSize(); }
+        // While the Mac sets up a display of a new shape, the picture is gone for a moment and the strips with it. The room
+        // they keep must not change then: asking for a display without them, then with them again, would never end.
+        liveNow = live;
+        if (live) dock();
+        // Switching to extend, or showing or removing a strip, may change the shape of the room for the picture. Only what
+        // you chose counts here, not whether the strips happen to be on screen this moment. A pen bar that changes with the
+        // Mac app does not either: the Mac would have to set up its display again each time.
+        String shape = mac.get("show") + "," + prefs.getBoolean("bar", false) + "," + prefs.getBoolean("keys", false);
+        if (live && !shape.equals(lastShape)) { lastShape = shape; sendSize(); }
         if (panel.getVisibility() == View.VISIBLE) paintPanel();
         if (editor.getVisibility() == View.VISIBLE) paintEditor();
         if (help.getVisibility() == View.VISIBLE) paintHelp();
