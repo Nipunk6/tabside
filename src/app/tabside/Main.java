@@ -104,12 +104,6 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
         room = now;
         leanX = now[0] > 0 && now[1] == 0 ? 0 : now[1] > 0 && now[0] == 0 ? 1 : 0.5f;
         leanY = now[2] > 0 && now[3] == 0 ? 0 : now[3] > 0 && now[2] == 0 ? 1 : 0.5f;
-        FrameLayout.LayoutParams p = (FrameLayout.LayoutParams) world.getLayoutParams();
-        p.leftMargin = now[0];
-        p.rightMargin = now[1];
-        p.topMargin = now[2];
-        p.bottomMargin = now[3];
-        world.setLayoutParams(p);
         FrameLayout.LayoutParams g = (FrameLayout.LayoutParams) grip.getLayoutParams();
         g.leftMargin = now[0];
         grip.setLayoutParams(g);
@@ -830,11 +824,11 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
         grip = handle;
         root.addView(grip, at(ui.px(36), ui.px(96), Gravity.CENTER_VERTICAL | Gravity.LEFT));
 
-        bar = new Bar(this, ui, m -> link.send(m), prefs, "bar", "pen", "pen bar", "right", this::dock, this::sendSize, () -> openEditor(false));
+        bar = new Bar(this, ui, m -> link.send(m), prefs, "bar", "pen", "pen bar", "right", true, this::dock, this::sendSize, () -> openEditor(false));
         bar.setVisibility(View.GONE);
         root.addView(bar, at(Ui.WRAP, Ui.WRAP, Gravity.TOP | Gravity.LEFT));
         // The Mac's top row and the gestures one hand cannot make. Across the top by default.
-        keysBar = new Bar(this, ui, m -> link.send(m), prefs, "keys", "keys", "Mac keys", "top", this::dock, this::sendSize, () -> openEditor(true));
+        keysBar = new Bar(this, ui, m -> link.send(m), prefs, "keys", "keys", "Mac keys", "top", false, this::dock, this::sendSize, () -> openEditor(true));
         keysBar.setVisibility(View.GONE);
         root.addView(keysBar, at(Ui.WRAP, Ui.WRAP, Gravity.TOP | Gravity.LEFT));
         root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> { if (r - l != or - ol || b - t != ob - ot) main.post(this::dock); });
@@ -1001,8 +995,8 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
     // ---------- painting ----------
 
     /** The room for the picture: the screen less what the strips keep. Known before the views have moved. */
-    private int roomW() { return root.getWidth() > 0 ? root.getWidth() - room[0] - room[1] : stage.getWidth(); }
-    private int roomH() { return root.getHeight() > 0 ? root.getHeight() - room[2] - room[3] : stage.getHeight(); }
+    private int roomW() { return (root.getWidth() > 0 ? root.getWidth() : stage.getWidth()) - room[0] - room[1]; }
+    private int roomH() { return (root.getHeight() > 0 ? root.getHeight() : stage.getHeight()) - room[2] - room[3]; }
 
     private void layoutPicture() {
         int w = roomW(), h = roomH();
@@ -1012,8 +1006,20 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
         int pw = Math.round(cfgW * k), ph = Math.round(cfgH * k);
         if (w - pw < 4) pw = w;
         if (h - ph < 4) ph = h;
+        // Placed exactly, from the screen's corner: the room the strips leave, leaning against a strip if there is room to spare.
+        int x = room[0] + Math.round((w - pw) * leanX), y = room[2] + Math.round((h - ph) * leanY);
         FrameLayout.LayoutParams p = (FrameLayout.LayoutParams) picture.getLayoutParams();
-        if (p.width != pw || p.height != ph) { p.width = pw; p.height = ph; picture.setLayoutParams(p); }
+        if (p.width != pw || p.height != ph || p.leftMargin != x || p.topMargin != y || p.gravity != (Gravity.TOP | Gravity.LEFT)) {
+            p.width = pw;
+            p.height = ph;
+            p.leftMargin = x;
+            p.topMargin = y;
+            p.rightMargin = p.bottomMargin = 0;
+            p.gravity = Gravity.TOP | Gravity.LEFT;
+            picture.setLayoutParams(p);
+        }
+        picX = x;
+        picY = y;
         showW = pw;
         showH = ph;
         look();
@@ -1185,6 +1191,7 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
     // ---------- magnifying, when used as a trackpad ----------
 
     private int showW, showH;           // the picture's size before magnifying
+    private int picX, picY;             // and where its corner is
 
     private String zoomName() { return prefs.getString("zoom", "1"); }
 
@@ -1195,20 +1202,20 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
         float z = 1;
         if (gestures.pad) try { z = Float.parseFloat(zoomName()); } catch (NumberFormatException ignored) { }
         int sw = roomW(), sh = roomH();
-        float w = showW * z, h = showH * z, x = shift(gestures.spotX(), w, sw), y = shift(gestures.spotY(), h, sh);
-        // Smaller than its room, it sits against a strip rather than leaving a black gap beside it.
-        if (w < sw) x += (sw - w) * (leanX - 0.5f);
-        if (h < sh) y += (sh - h) * (leanY - 0.5f);
+        float w = showW * z, h = showH * z;
+        // Magnified, it is centred in its room and follows the pointer; otherwise it stays where layoutPicture put it.
+        float cx = w > sw ? room[0] + sw / 2f + shift(gestures.spotX(), w, sw) : picX + showW / 2f;
+        float cy = h > sh ? room[2] + sh / 2f + shift(gestures.spotY(), h, sh) : picY + showH / 2f;
         picture.setScaleX(z);
         picture.setScaleY(z);
-        picture.setTranslationX(x);
-        picture.setTranslationY(y);
-        // Where the picture's corners are now, also outside the screen.
-        gestures.left = ((sw - w) / 2 + x) / ui.dp;
-        gestures.top = ((sh - h) / 2 + y) / ui.dp;
+        picture.setTranslationX(cx - (picX + showW / 2f));
+        picture.setTranslationY(cy - (picY + showH / 2f));
+        // Where the picture's corners are now, also outside the screen, measured from the screen's corner.
+        gestures.left = (cx - w / 2) / ui.dp;
+        gestures.top = (cy - h / 2) / ui.dp;
         gestures.width = Math.max(1, w / ui.dp);
         gestures.height = Math.max(1, h / ui.dp);
-        gestures.screen = sw / ui.dp;
+        gestures.screen = (root.getWidth() > 0 ? root.getWidth() : stage.getWidth()) / ui.dp;
     }
 
     private static float shift(double at, float size, float room) {
@@ -1292,15 +1299,42 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
         l.addView(h);
         l.addView(ui.text(keys ? "Tap to add or remove. These stay the same in every Mac app, and are kept on this tablet."
             : "Tap to add or remove. Each Mac app keeps its own set. Tap Shift, Option, Cmd or Pan once to keep it on, or hold it down while you draw.", 15, Ui.SOFT), ui.at(Ui.FILL, Ui.WRAP, 0, 0, 4));
+        // In the strip, in order: each can move earlier or later, or come out.
+        List<String> order = new ArrayList<>();
+        for (String id : chosen) if (Bar.ACTIONS.containsKey(id)) order.add(id);
+        l.addView(ui.text(order.isEmpty() ? "The strip is empty" : "In the strip, in this order", 14, Ui.SOFT), ui.at(Ui.FILL, Ui.WRAP, 0, 0, 16));
+        for (int k = 0; k < order.size(); k++) {
+            String id = order.get(k);
+            int at = k;
+            LinearLayout line = ui.stack(false);
+            line.setGravity(Gravity.CENTER_VERTICAL);
+            line.setBackground(ui.box(Ui.BUTTON, 12, 0));
+            line.setPadding(ui.px(14), 0, 0, 0);
+            line.addView(ui.text(Bar.ACTIONS.get(id)[0], 15, Ui.TEXT), ui.at(0, Ui.WRAP, 1, 0, 0));
+            TextView up = ui.button("↑", 16, () -> barItems(join(moved(order, at, -1)))), down = ui.button("↓", 16, () -> barItems(join(moved(order, at, 1))));
+            up.setEnabled(at > 0);
+            down.setEnabled(at < order.size() - 1);
+            up.setAlpha(at > 0 ? 1 : 0.3f);
+            down.setAlpha(at < order.size() - 1 ? 1 : 0.3f);
+            line.addView(up, ui.at(ui.px(52), Ui.WRAP, 0, 0, 0));
+            line.addView(down, ui.at(ui.px(52), Ui.WRAP, 0, 4, 0));
+            line.addView(ui.button("✕", 15, () -> barItems(Bar.toggled(join(order), id))), ui.at(ui.px(52), Ui.WRAP, 0, 4, 0));
+            up.setContentDescription("Earlier");
+            down.setContentDescription("Later");
+            l.addView(line, ui.at(Ui.FILL, Ui.WRAP, 0, 0, 6));
+        }
+        // Everything else, to add at the end.
+        l.addView(ui.text("Add", 14, Ui.SOFT), ui.at(Ui.FILL, Ui.WRAP, 0, 0, 16));
         LinearLayout row = null;
         int i = 0;
         for (Map.Entry<String, String[]> e : Bar.ACTIONS.entrySet()) {
-            if (i % 6 == 0) { row = ui.stack(false); l.addView(row, ui.at(Ui.FILL, Ui.WRAP, 0, 0, i == 0 ? 16 : 8)); }
-            TextView b = ui.button(e.getValue()[0], 14, () -> barItems(Bar.toggled(items, e.getKey())));
+            if (order.contains(e.getKey())) continue;
+            if (i % 5 == 0) { row = ui.stack(false); l.addView(row, ui.at(Ui.FILL, Ui.WRAP, 0, 0, i == 0 ? 8 : 8)); }
+            TextView b = ui.button(e.getValue()[0], 14, () -> barItems(join(order) + (order.isEmpty() ? "" : ",") + e.getKey()));
             b.setPadding(0, 0, 0, 0);
-            if (chosen.contains(e.getKey())) ui.paint(b, Ui.GO, Ui.ON_GO);
-            row.addView(b, ui.at(0, Ui.WRAP, 1, i++ % 6 == 0 ? 0 : 8, 0));
+            row.addView(b, ui.at(0, Ui.WRAP, 1, i++ % 5 == 0 ? 0 : 8, 0));
         }
+        while (row != null && i % 5 != 0) { row.addView(new View(this), ui.at(0, 1, 1, 8, 0)); i++; }      // keep the last row's buttons the same size
         LinearLayout r = ui.stack(false);
         r.addView(ui.button("Reset", 15, () -> {
             if (keys) { prefs.edit().remove("keysItems").apply(); paint(); } else link.send(Json.of("t", "bar", "app", editing, "items", "default"));
@@ -1320,6 +1354,15 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
     }
 
     private static final String KEYS = "\u0000keys";      // no Mac app is called that
+
+    private static String join(List<String> l) { return String.join(",", l); }
+
+    private static List<String> moved(List<String> l, int at, int by) {
+        List<String> m = new ArrayList<>(l);
+        String x = m.remove(at);
+        m.add(Math.max(0, Math.min(m.size(), at + by)), x);
+        return m;
+    }
 
     private void barItems(String items) {
         if (editing.equals(KEYS)) { prefs.edit().putString("keysItems", items).apply(); paint(); return; }

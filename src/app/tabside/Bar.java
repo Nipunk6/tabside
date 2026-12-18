@@ -73,9 +73,10 @@ final class Bar extends ViewGroup {
     private String items = "", edge, drawn;
     private int size, per = 1;
     private boolean folded, setting;
+    private final boolean words;      // its keys say what they do in words, rather than with icons
 
     /** name: what its settings are saved under ("bar" for the pen bar); tab: the icon left when folded away. */
-    Bar(Context c, Ui ui, Out out, SharedPreferences saved, String name, String tab, String title, String edge, Runnable changed, Runnable moved, Runnable edit) {
+    Bar(Context c, Ui ui, Out out, SharedPreferences saved, String name, String tab, String title, String edge, boolean words, Runnable changed, Runnable moved, Runnable edit) {
         super(c);
         this.ui = ui;
         this.out = out;
@@ -86,6 +87,7 @@ final class Bar extends ViewGroup {
         this.changed = changed;
         this.moved = moved;
         this.edit = edit;
+        this.words = words;
         String was = saved.getString(name + "Edge", name.equals("bar") && saved.getBoolean("barLeft", false) ? "left" : edge);
         this.edge = Arrays.asList(EDGES).contains(was) ? was : edge;
         size = Math.max(0, Math.min(SIZES.length - 1, saved.getInt(name + "Size", 2)));
@@ -101,6 +103,8 @@ final class Bar extends ViewGroup {
     String edge() { return edge; }
     boolean folded() { return saved.getBoolean(name + "Away", false); }
     private int button() { return ui.px(folded ? Math.min(36, SIZES[size]) : SIZES[size]); }
+    /** A button with words is wider than it is tall. */
+    private int cellW() { return words && !folded ? Math.round(button() * 1.6f) : button(); }
 
     /** What goes in it: the buttons, or the choices for where it sits and how big it is. Each is {what, icon, says}. */
     private List<String[]> cells() {
@@ -124,11 +128,11 @@ final class Bar extends ViewGroup {
 
     /** {buttons per line, lines, thickness, length} along an edge this long, in pixels. */
     private int[] measure(int length) {
-        int n = folded ? 1 : Math.max(cells().size(), 10), b = button(), gap = ui.px(GAP), pad = ui.px(PAD);
+        int n = folded ? 1 : Math.max(cells().size(), 10), b = across() ? cellW() : button(), t = across() ? button() : cellW(), gap = ui.px(GAP), pad = ui.px(PAD);
         // Opening the choices does not change its thickness, so the picture does not jump.
         int per = Math.max(3, (length - 2 * ui.px(MARGIN) - 2 * pad + gap) / (b + gap));
         int lines = (n + per - 1) / per, inLine = Math.min(cells().size(), per);
-        return new int[] {per, lines, lines * b + (lines - 1) * gap + 2 * pad, inLine * b + (inLine - 1) * gap + 2 * pad};
+        return new int[] {per, lines, lines * t + (lines - 1) * gap + 2 * pad, inLine * b + (inLine - 1) * gap + 2 * pad};
     }
 
     /** Room it keeps for itself on its edge. A folded strip keeps none: its small tab sits over the corner of the picture. */
@@ -172,17 +176,17 @@ final class Bar extends ViewGroup {
     }
 
     @Override protected void onMeasure(int ws, int hs) {
-        int b = button();
-        for (int i = 0; i < getChildCount(); i++) getChildAt(i).measure(MeasureSpec.makeMeasureSpec(b, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(b, MeasureSpec.EXACTLY));
+        int w = cellW(), h = button();
+        for (int i = 0; i < getChildCount(); i++) getChildAt(i).measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY));
         setMeasuredDimension(MeasureSpec.getSize(ws), MeasureSpec.getSize(hs));
     }
 
     @Override protected void onLayout(boolean changed, int l, int t, int r, int bottom) {
-        int b = button(), step = b + ui.px(GAP), pad = ui.px(PAD);
+        int w = cellW(), h = button(), gap = ui.px(GAP), pad = ui.px(PAD);
         for (int i = 0; i < getChildCount(); i++) {
             int line = i / per, at = i % per;
-            int x = pad + (across() ? at : line) * step, y = pad + (across() ? line : at) * step;
-            getChildAt(i).layout(x, y, x + b, y + b);
+            int x = pad + (across() ? at : line) * (w + gap), y = pad + (across() ? line : at) * (h + gap);
+            getChildAt(i).layout(x, y, x + w, y + h);
         }
     }
 
@@ -244,6 +248,7 @@ final class Bar extends ViewGroup {
         private final Paint pen = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final GradientDrawable face = new GradientDrawable();
         private final Path path = new Path();
+        String label;                   // drawn instead of the icon, on a strip that uses words
         boolean quiet, on, held;
 
         Cell(String icon, String says) {
@@ -264,17 +269,27 @@ final class Bar extends ViewGroup {
             invalidate();
         }
 
-        @Override protected void onSizeChanged(int w, int h, int ow, int oh) { face.setCornerRadius(w * 0.32f); look(held); }
+        @Override protected void onSizeChanged(int w, int h, int ow, int oh) { face.setCornerRadius(Math.min(w, h) * 0.32f); look(held); }
 
         @Override protected void onDraw(Canvas c) {
-            float b = getWidth();
+            float b = Math.min(getWidth(), getHeight());
             super.onDraw(c);
+            if (label != null) {
+                pen.setStyle(Paint.Style.FILL);
+                pen.setColor(held ? Ui.ON_GO : 0xFFFFFFFF);
+                pen.setTextAlign(Paint.Align.CENTER);
+                pen.setTextSize(b * 0.3f + ui.px(1));
+                String t = label;
+                while (t.length() > 1 && pen.measureText(t) > getWidth() - ui.px(6)) t = t.substring(0, t.length() - 1);
+                c.drawText(t, getWidth() / 2f, getHeight() / 2f - (pen.descent() + pen.ascent()) / 2, pen);
+                return;
+            }
             if (picture == null) return;
             int colour = held ? Ui.ON_GO : quiet ? 0xB3FFFFFF : 0xFFFFFFFF;
             if (!isEnabled()) colour = 0x4DFFFFFF;
-            float k = b * 0.52f / 24, o = (b - 24 * k) / 2;
+            float k = b * 0.52f / 24;
             c.save();
-            c.translate(o, o);
+            c.translate((getWidth() - 24 * k) / 2, (getHeight() - 24 * k) / 2);
             c.scale(k, k);
             for (String part : picture) {
                 readPath(part.substring(1), path);
@@ -296,7 +311,7 @@ final class Bar extends ViewGroup {
             b.setOnTouchListener(mover(what.equals("open") ? () -> fold(false) : null));
             return b;
         }
-        if (what.startsWith("key:")) { b.look(false); return key(b, what.substring(4)); }
+        if (what.startsWith("key:")) { if (words) b.label = says; b.look(false); return key(b, what.substring(4)); }
         b.quiet = true;
         b.on = what.equals("edge:" + edge);
         b.look(false);
