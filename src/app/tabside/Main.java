@@ -57,6 +57,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -82,6 +83,59 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
     private Stage stage;
     private View grip;
     private Bar bar, keysBar;
+    private int[] room = new int[4];        // left, right, top, bottom: kept by the strips
+    private String lastShape = "";
+    private int sizeSent;
+
+    /**
+     * The strips keep their edges to themselves, and the picture fits in what is left. Left and right strips run the whole
+     * height; top and bottom ones fit between them. Two on one edge sit side by side, the Mac keys nearer the edge.
+     */
+    private void dock() {
+        int w = root.getWidth(), h = root.getHeight();
+        if (w == 0 || h == 0) return;
+        int[] now = new int[4];
+        Bar[] all = {keysBar, bar};
+        for (Bar b : all) if (b.getVisibility() == View.VISIBLE && !b.across()) { int e = side(b.edge()); b.place(0, now[e], h, w, h); now[e] += b.band(h); }
+        int from = now[0], length = w - now[0] - now[1];
+        for (Bar b : all) if (b.getVisibility() == View.VISIBLE && b.across()) { int e = side(b.edge()); b.place(from, now[e], length, w, h); now[e] += b.band(length); }
+        if (Arrays.equals(now, room)) return;
+        room = now;
+        FrameLayout.LayoutParams p = (FrameLayout.LayoutParams) world.getLayoutParams();
+        p.leftMargin = now[0];
+        p.rightMargin = now[1];
+        p.topMargin = now[2];
+        p.bottomMargin = now[3];
+        world.setLayoutParams(p);
+        FrameLayout.LayoutParams g = (FrameLayout.LayoutParams) grip.getLayoutParams();
+        g.leftMargin = now[0];
+        grip.setLayoutParams(g);
+    }
+
+    private static int side(String edge) { return edge.equals("left") ? 0 : edge.equals("right") ? 1 : edge.equals("top") ? 2 : 3; }
+
+    /** While extending, the Mac's display takes the shape of the room the strips leave, so the picture fills it. */
+    private int[] sizeNow() {
+        int w = root.getWidth(), h = root.getHeight();
+        if (!"extend".equals(mac.get("show")) || w == 0 || h == 0) return new int[] {screenW, screenH};
+        float k = (float) screenW / Math.max(w, h);
+        boolean wide = w >= h;
+        int across = Math.round((wide ? w - room[0] - room[1] : h - room[2] - room[3]) * k / 8) * 8;
+        int down = Math.round((wide ? h - room[2] - room[3] : w - room[0] - room[1]) * k / 8) * 8;
+        return across > 300 && down > 300 ? new int[] {across, down} : new int[] {screenW, screenH};
+    }
+
+    private volatile int[] helloSize;
+
+    private final Runnable sizeLater = () -> {
+        int[] s = sizeNow();
+        helloSize = s;
+        if (!Main.this.state.equals("open") || s[0] * 100000 + s[1] == sizeSent) return;
+        sizeSent = s[0] * 100000 + s[1];
+        link.send(Json.of("t", "size", "w", s[0], "h", s[1]));
+    };
+
+    private void sendSize() { main.removeCallbacks(sizeLater); main.postDelayed(sizeLater, 600); }
     private TypeBox typing;
     private LinearLayout cover, found, askBox;
     private TextView title, text, go, scanGo, note, stats;
@@ -255,7 +309,11 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
 
     // ---------- the link (background threads) ----------
 
-    @Override public Map<String, Object> hello() { return Json.of("w", screenW, "h", screenH, "player", "app"); }
+    @Override public Map<String, Object> hello() {
+                int[] s = helloSize != null ? helloSize : new int[] {screenW, screenH};      // read on the main thread
+                sizeSent = s[0] * 100000 + s[1];
+                return Json.of("w", s[0], "h", s[1], "player", "app");
+            }
     @Override public void onFrame(int id, boolean key, byte[] b, int off, int len) { video.frame(id, key, b, off, len); }
 
     @Override public void onState(String s) {
@@ -330,7 +388,11 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
     private void catchTouches() {
         if (Catcher.it == null || Catcher.front != this) return;
         boolean live = focused && state.equals("open") && cfgW > 0, all = live && guard() && ime == 0;      // the on-screen keyboard needs the tablet to work as usual
-        try { if (Catcher.it.hold(all, live && ime == 0, live) && !all) endCaught(); } catch (RuntimeException e) { tell("catching failed: " + e); }
+        // With the tablet's own gestures allowed, nothing is caught at all, not even the pen button. On this Lenovo, any
+        // catching left on (the pen, or only its button) kept every finger from reaching the app: Android keeps its
+        // accessibility filter in the way while anything is caught. Without it, touches take the tablet's usual road.
+        boolean any = live && guard();
+        try { if (Catcher.it.hold(all, false, any) && !all) endCaught(); } catch (RuntimeException e) { tell("catching failed: " + e); }
     }
 
     void catcherChanged(boolean on) {
@@ -719,13 +781,14 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
         grip = handle;
         root.addView(grip, at(ui.px(36), ui.px(96), Gravity.CENTER_VERTICAL | Gravity.LEFT));
 
-        bar = new Bar(this, ui, m -> link.send(m), prefs, "bar", "Pen", false, 1, 0.5f);
+        bar = new Bar(this, ui, m -> link.send(m), prefs, "bar", "pen", "pen bar", "right", this::dock, this::sendSize);
         bar.setVisibility(View.GONE);
         root.addView(bar, at(Ui.WRAP, Ui.WRAP, Gravity.TOP | Gravity.LEFT));
         // The Mac's top row and the gestures one hand cannot make. Across the top by default.
-        keysBar = new Bar(this, ui, m -> link.send(m), prefs, "keys", "Keys", true, 0.5f, 0);
+        keysBar = new Bar(this, ui, m -> link.send(m), prefs, "keys", "keys", "Mac keys", "top", this::dock, this::sendSize);
         keysBar.setVisibility(View.GONE);
         root.addView(keysBar, at(Ui.WRAP, Ui.WRAP, Gravity.TOP | Gravity.LEFT));
+        root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> { if (r - l != or - ol || b - t != ob - ot) main.post(this::dock); });
 
         keyRow = ui.stack(false);
         keyRow.setPadding(ui.px(8), ui.px(8), ui.px(8), ui.px(8));
@@ -946,6 +1009,11 @@ public final class Main extends Activity implements Link.Listener, Gestures.Host
         if (!keysOn) keysBar.release();
         keysBar.setVisibility(keysOn ? View.VISIBLE : View.GONE);
         if (keysOn) keysBar.show(Bar.MAC_KEYS);
+        dock();
+        // Switching to extend, or showing or removing a strip, may change the shape of the room for the picture. A pen bar
+        // that changes with the Mac app does not: the Mac would have to set up its display again each time.
+        String shape = mac.get("show") + "," + barOn + "," + keysOn;
+        if (!shape.equals(lastShape)) { lastShape = shape; sendSize(); }
         if (panel.getVisibility() == View.VISIBLE) paintPanel();
         if (editor.getVisibility() == View.VISIBLE) paintEditor();
         if (help.getVisibility() == View.VISIBLE) paintHelp();

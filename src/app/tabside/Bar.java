@@ -3,26 +3,30 @@ package app.tabside;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.drawable.GradientDrawable;
 import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.FrameLayout;
-import android.widget.LinearLayout;
-import android.widget.TextView;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.Arrays;
 
 /**
- * A strip of shortcut buttons over the picture: the pen bar, chosen per Mac app, or the Mac keys. The same list as web/bar.js.
- * It can be dragged anywhere by its handle, and turned to lie across or stand up.
+ * A strip of icon buttons along one edge of the screen: the pen bar, chosen per Mac app, or the Mac keys. The same list
+ * as web/bar.js. It sits on the left, right, top or bottom, and the picture makes room for it, so nothing is covered.
  */
 @SuppressLint("ViewConstructor")
-final class Bar extends LinearLayout {
+final class Bar extends ViewGroup {
     interface Out { void send(Map<String, Object> m); }
 
     /** Name on the button, key, then meta, shift, ctrl or hold. */
@@ -55,32 +59,250 @@ final class Bar extends LinearLayout {
     /** The strip of Mac keys: the top row of a Mac keyboard, and the gestures a mouse or one hand cannot make. Same as web/bar.js. */
     static final String MAC_KEYS = "escape,dim,bright,mission,spotlight,apps,prevtrack,play,nexttrack,mute,quieter,louder,spaceleft,spaceright,windows,desktop,notes,shot";
 
+    static final String[] EDGES = {"left", "right", "top", "bottom"};
+    /** Button sizes to choose from, in dp. */
+    private static final int[] SIZES = {30, 36, 44, 52, 60};
+    private static final int GAP = 4, PAD = 5, MARGIN = 6;
+
     private final Ui ui;
     private final Out out;
     private final SharedPreferences saved;
-    private final Map<String, TextView> latched = new LinkedHashMap<>();
-    private final String name, tab;
-    private final boolean acrossFirst;
-    private float x, y;                 // share of the free room to the left of it and above it
-    private String items;
-    private boolean folded, across;
+    private final String name, tab, title;
+    private final Runnable changed, moved;
+    private final Map<String, Cell> latched = new LinkedHashMap<>();
+    private String items = "", edge, drawn;
+    private int size, per = 1;
+    private boolean folded, setting;
 
-    /** name: what its settings are saved under ("bar" for the pen bar); tab: the word on it while folded away. */
-    Bar(Context c, Ui ui, Out out, SharedPreferences saved, String name, String tab, boolean acrossFirst, float x0, float y0) {
+    /** name: what its settings are saved under ("bar" for the pen bar); tab: the icon left when folded away. */
+    Bar(Context c, Ui ui, Out out, SharedPreferences saved, String name, String tab, String title, String edge, Runnable changed, Runnable moved) {
         super(c);
         this.ui = ui;
         this.out = out;
         this.saved = saved;
         this.name = name;
         this.tab = tab;
-        this.acrossFirst = acrossFirst;
-        // The pen bar used to keep only its side and height.
-        if (name.equals("bar") && !saved.contains("barX")) { x0 = saved.getBoolean("barLeft", false) ? 0 : 1; y0 = saved.getFloat("barAt", 0.5f); }
-        x = saved.getFloat(name + "X", x0);
-        y = saved.getFloat(name + "Y", y0);
-        setPadding(ui.px(4), ui.px(4), ui.px(4), ui.px(4));
-        setBackground(ui.box(0xE612151B, 16, Ui.LINE));
-        addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> { if (b - t != ob - ot || r - l != or - ol) post(this::place); });
+        this.title = title;
+        this.changed = changed;
+        this.moved = moved;
+        String was = saved.getString(name + "Edge", name.equals("bar") && saved.getBoolean("barLeft", false) ? "left" : edge);
+        this.edge = Arrays.asList(EDGES).contains(was) ? was : edge;
+        size = Math.max(0, Math.min(SIZES.length - 1, saved.getInt(name + "Size", 2)));
+        // Glass: light from the top left over a dark tint, and a thin bright rim.
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[] {0x5C3A404C, 0x8C1C2028});
+        g.setStroke(Math.max(1, ui.px(1)), 0x30FFFFFF);
+        setBackground(g);
+        setClipToPadding(false);
+        setElevation(ui.px(8));
+    }
+
+    boolean across() { return edge.equals("top") || edge.equals("bottom"); }
+    String edge() { return edge; }
+    boolean folded() { return saved.getBoolean(name + "Away", false); }
+    private int button() { return ui.px(folded ? Math.min(36, SIZES[size]) : SIZES[size]); }
+
+    /** What goes in it: the buttons, or the choices for where it sits and how big it is. Each is {what, icon, says}. */
+    private List<String[]> cells() {
+        List<String[]> l = new ArrayList<>();
+        if (folded) { l.add(new String[] {"open", tab, "Show the " + title}); return l; }
+        if (setting) {
+            l.add(new String[] {"grip", "grip", "Drag to another edge"});
+            for (String e : EDGES) l.add(new String[] {"edge:" + e, "to" + e, "Put it on the " + e});
+            l.add(new String[] {"smaller", "minus", "Smaller buttons"});
+            l.add(new String[] {"bigger", "plus", "Bigger buttons"});
+            l.add(new String[] {"fold", "hide", "Hide it"});
+            l.add(new String[] {"done", "done", "Done"});
+            return l;
+        }
+        l.add(new String[] {"grip", "grip", "Drag to another edge"});
+        for (String id : items.split(",")) if (ACTIONS.containsKey(id)) l.add(new String[] {"key:" + id, id, ACTIONS.get(id)[0]});
+        l.add(new String[] {"set", "more", "Place, size and hide"});
+        return l;
+    }
+
+    /** {buttons per line, lines, thickness, length} along an edge this long, in pixels. */
+    private int[] measure(int length) {
+        int n = folded ? 1 : Math.max(cells().size(), 8), b = button(), gap = ui.px(GAP), pad = ui.px(PAD);
+        // Opening the choices does not change its thickness, so the picture does not jump.
+        int per = Math.max(3, (length - 2 * ui.px(MARGIN) - 2 * pad + gap) / (b + gap));
+        int lines = (n + per - 1) / per, inLine = Math.min(cells().size(), per);
+        return new int[] {per, lines, lines * b + (lines - 1) * gap + 2 * pad, inLine * b + (inLine - 1) * gap + 2 * pad};
+    }
+
+    /** Room it keeps for itself on its edge. A folded strip keeps none: its small tab sits over the corner of the picture. */
+    int band(int length) { return getVisibility() != VISIBLE || folded ? 0 : measure(length)[2] + 2 * ui.px(MARGIN); }
+
+    void show(String list) {
+        if (!list.equals(items)) { release(); items = list; }
+        draw();
+    }
+
+    private void draw() {
+        folded = folded();
+        String key = items + "|" + folded + "|" + setting + "|" + size + "|" + edge;
+        if (key.equals(drawn)) return;
+        drawn = key;
+        removeAllViews();
+        for (String[] c : cells()) addView(cell(c[0], c[1], c[2]));
+        setAlpha(folded ? 0.75f : 1);
+        changed.run();
+    }
+
+    /** Puts it on its edge: offset from the edge, centred along the given stretch (pixels from the window's corner). */
+    void place(int from, int offset, int length, int width, int height) {
+        if (getVisibility() != VISIBLE) return;
+        int[] m = measure(length);
+        per = m[0];
+        int w = across() ? m[3] : m[2], h = across() ? m[2] : m[3], margin = ui.px(MARGIN);
+        int along = folded ? from + length - m[3] - margin : from + (length - m[3]) / 2;
+        int x = edge.equals("left") ? offset + margin : edge.equals("right") ? width - offset - margin - w : along;
+        int y = edge.equals("top") ? offset + margin : edge.equals("bottom") ? height - offset - margin - h : along;
+        ((GradientDrawable) getBackground()).setCornerRadius(button() * 0.42f + ui.px(5));
+        FrameLayout.LayoutParams p = (FrameLayout.LayoutParams) getLayoutParams();
+        if (p.width == w && p.height == h && p.leftMargin == x && p.topMargin == y && p.gravity == (Gravity.TOP | Gravity.LEFT)) { requestLayout(); return; }
+        p.width = w;
+        p.height = h;
+        p.leftMargin = x;
+        p.topMargin = y;
+        p.rightMargin = p.bottomMargin = 0;
+        p.gravity = Gravity.TOP | Gravity.LEFT;
+        setLayoutParams(p);
+    }
+
+    @Override protected void onMeasure(int ws, int hs) {
+        int b = button();
+        for (int i = 0; i < getChildCount(); i++) getChildAt(i).measure(MeasureSpec.makeMeasureSpec(b, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(b, MeasureSpec.EXACTLY));
+        setMeasuredDimension(MeasureSpec.getSize(ws), MeasureSpec.getSize(hs));
+    }
+
+    @Override protected void onLayout(boolean changed, int l, int t, int r, int bottom) {
+        int b = button(), step = b + ui.px(GAP), pad = ui.px(PAD);
+        for (int i = 0; i < getChildCount(); i++) {
+            int line = i / per, at = i % per;
+            int x = pad + (across() ? at : line) * step, y = pad + (across() ? line : at) * step;
+            getChildAt(i).layout(x, y, x + b, y + b);
+        }
+    }
+
+    private void setSize(int step) {
+        int s = Math.max(0, Math.min(SIZES.length - 1, size + step));
+        if (s == size) return;
+        size = s;
+        saved.edit().putInt(name + "Size", s).apply();
+        draw();
+        moved.run();
+    }
+
+    private void setEdge(String e) {
+        if (e.equals(edge)) { changed.run(); return; }
+        edge = e;
+        saved.edit().putString(name + "Edge", e).apply();
+        draw();
+        moved.run();
+    }
+
+    /** Out of the way without switching it off: only a small tab stays. */
+    void fold(boolean away) {
+        setting = false;
+        saved.edit().putBoolean(name + "Away", away).apply();
+        draw();
+        moved.run();
+    }
+
+    // ---------- buttons ----------
+
+    /** Reads an icon path from Icons: only M, L, C and Z, as icons/make.py writes them. */
+    static void readPath(String d, Path p) {
+        p.reset();
+        int i = 0, n = d.length();
+        char op = 'M';
+        float[] v = new float[6];
+        while (i < n) {
+            char ch = d.charAt(i);
+            if (Character.isLetter(ch)) { op = ch; i++; if (op == 'Z') { p.close(); } continue; }
+            int need = op == 'C' ? 6 : 2;
+            for (int k = 0; k < need; k++) {
+                while (i < n && (d.charAt(i) == ' ' || d.charAt(i) == ',')) i++;
+                int s = i;
+                if (i < n && (d.charAt(i) == '-' || d.charAt(i) == '+')) i++;
+                while (i < n && (Character.isDigit(d.charAt(i)) || d.charAt(i) == '.' || d.charAt(i) == 'e')) i++;
+                v[k] = Float.parseFloat(d.substring(s, i));
+            }
+            if (op == 'M') { p.moveTo(v[0], v[1]); op = 'L'; }
+            else if (op == 'L') p.lineTo(v[0], v[1]);
+            else if (op == 'C') p.cubicTo(v[0], v[1], v[2], v[3], v[4], v[5]);
+            while (i < n && (d.charAt(i) == ' ' || d.charAt(i) == ',')) i++;
+        }
+    }
+
+
+    /** One square button with an icon. */
+    final class Cell extends View {
+        private final String[] picture;
+        private final Paint pen = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final GradientDrawable face = new GradientDrawable();
+        private final Path path = new Path();
+        boolean quiet, on, held;
+
+        Cell(String icon, String says) {
+            super(Bar.this.getContext());
+            picture = Icons.ALL.get(icon);
+            setContentDescription(says);
+            setClickable(true);
+            setBackground(face);
+            pen.setStrokeCap(Paint.Cap.ROUND);
+            pen.setStrokeJoin(Paint.Join.ROUND);
+        }
+
+        void look(boolean held) { this.held = held; invalidate(); }
+
+        @Override protected void onDraw(Canvas c) {
+            float b = getWidth();
+            face.setCornerRadius(b * 0.32f);
+            int fill = held ? Ui.GO : on ? 0x3DFFFFFF : quiet ? 0 : 0x12FFFFFF;
+            face.setColor(fill);
+            face.setStroke(quiet || held ? 0 : Math.max(1, ui.px(1)), 0x10FFFFFF);
+            super.onDraw(c);
+            if (picture == null) return;
+            int colour = held ? Ui.ON_GO : quiet ? 0xB3FFFFFF : 0xFFFFFFFF;
+            if (!isEnabled()) colour = 0x4DFFFFFF;
+            float k = b * 0.52f / 24, o = (b - 24 * k) / 2;
+            c.save();
+            c.translate(o, o);
+            c.scale(k, k);
+            for (String part : picture) {
+                readPath(part.substring(1), path);
+                pen.setColor(colour);
+                pen.setStyle(part.charAt(0) == 'f' ? Paint.Style.FILL : Paint.Style.STROKE);
+                pen.setStrokeWidth(1.9f);
+                c.drawPath(path, pen);
+            }
+            c.restore();
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private View cell(String what, String icon, String says) {
+        Cell b = new Cell(icon, says);
+        if (what.equals("grip") || what.equals("open")) {
+            b.quiet = what.equals("grip");
+            b.setOnTouchListener(mover(what.equals("open") ? () -> fold(false) : null));
+            return b;
+        }
+        if (what.startsWith("key:")) return key(b, what.substring(4));
+        b.quiet = true;
+        b.on = what.equals("edge:" + edge);
+        if ((what.equals("smaller") && size == 0) || (what.equals("bigger") && size == SIZES.length - 1)) b.setEnabled(false);
+        b.setOnClickListener(v -> {
+            if (what.equals("set")) setting = true;
+            else if (what.equals("done")) setting = false;
+            else if (what.equals("fold")) { fold(true); return; }
+            else if (what.equals("smaller")) setSize(-1);
+            else if (what.equals("bigger")) setSize(1);
+            else if (what.startsWith("edge:")) setEdge(what.substring(5));
+            draw();
+        });
+        return b;
     }
 
     private boolean has(String id, String what) {
@@ -89,120 +311,79 @@ final class Bar extends LinearLayout {
         return false;
     }
 
-    private void key(String id, boolean down) {
+    private void press(String id, boolean down) {
         String code = ACTIONS.get(id)[1];
         if (code.startsWith("w:")) { if (down) out.send(Json.of("t", "w", "d", code.substring(2))); return; }       // a trackpad gesture, not a key
-        out.send(Json.of("t", "k", "code", ACTIONS.get(id)[1], "down", down, "meta", has(id, "meta"), "shift", has(id, "shift"), "ctrl", has(id, "ctrl")));
+        out.send(Json.of("t", "k", "code", code, "down", down, "meta", has(id, "meta"), "shift", has(id, "shift"), "ctrl", has(id, "ctrl")));
     }
 
-    private LayoutParams size(int w, int h, boolean gap) {
-        LayoutParams p = new LayoutParams(w, h);
-        if (gap && across) p.leftMargin = ui.px(4); else if (gap) p.topMargin = ui.px(4);
-        return p;
-    }
-
-    void show(String list) {
-        boolean away = saved.getBoolean(name + "Away", false), turned = saved.getBoolean(name + "Across", acrossFirst);
-        if (list.equals(items) && away == folded && turned == across) return;
-        release();
-        items = list;
-        folded = away;
-        across = turned;
-        removeAllViews();
-        setOrientation(across ? HORIZONTAL : VERTICAL);
-        if (away) {
-            TextView t = fold(tab, tab.equals("Pen") ? "Show the pen bar" : "Show the Mac keys", false);
-            t.setPadding(ui.px(14), 0, ui.px(14), 0);
-            ui.paint(t, 0, Ui.TEXT);
-            addView(t, new LayoutParams(LayoutParams.WRAP_CONTENT, ui.px(44)));
-            post(this::place);
-            return;
-        }
-        View grip = grip();
-        addView(grip, across ? size(ui.px(24), ui.px(48), false) : size(ui.px(72), ui.px(26), false));
-        int n = 0;
-        for (String id : list.split(",")) if (ACTIONS.containsKey(id)) n++;
-        // Shrink the buttons rather than run off the screen.
-        android.util.DisplayMetrics d = getResources().getDisplayMetrics();
-        int each;
-        if (across) each = Math.max(ui.px(38), Math.min(ui.px(72), (d.widthPixels - ui.px(24 + 40 + 44 + 28)) / Math.max(1, n) - ui.px(4)));
-        else each = Math.max(ui.px(30), Math.min(ui.px(52), (d.heightPixels - ui.px(26 + 34 + 34 + 28)) / Math.max(1, n) - ui.px(4)));
-        for (String id : list.split(",")) if (ACTIONS.containsKey(id)) addView(button(id), across ? size(each, ui.px(48), true) : size(ui.px(72), each, true));
-        TextView turn = small(across ? "↕" : "↔", across ? "Stand it up" : "Lay it across", () -> { saved.edit().putBoolean(name + "Across", !across).apply(); show(items); });
-        turn.setTextSize(18);
-        addView(turn, across ? size(ui.px(40), ui.px(48), true) : size(ui.px(72), ui.px(34), true));
-        addView(fold("Hide", "Fold it away", true), across ? size(ui.px(44), ui.px(48), true) : size(ui.px(72), ui.px(34), true));
-        post(this::place);
-    }
-
-    private TextView fold(String text, String says, boolean away) {
-        return small(text, says, () -> { saved.edit().putBoolean(name + "Away", away).apply(); show(items); });
-    }
-
-    /** A quiet button that also moves the strip when dragged. */
-    private TextView small(String text, String says, Runnable tap) {
-        TextView t = ui.button(text, 13, null);
-        t.setOnTouchListener(mover(tap));
-        t.setMinHeight(0);
-        t.setPadding(0, 0, 0, 0);
-        t.setContentDescription(says);
-        ui.paint(t, 0, Ui.SOFT);
-        return t;
-    }
-
-    /** Puts it where it was left last time, keeping the same share of the free room when the screen turns. */
-    void place() {
-        View all = (View) getParent();
-        if (getWidth() == 0 || all == null) return;       // not laid out yet; called again when it is
-        FrameLayout.LayoutParams p = (FrameLayout.LayoutParams) getLayoutParams();
-        int m = ui.px(6), left = m + Math.round(Math.max(0, all.getWidth() - getWidth() - 2 * m) * Math.min(1, Math.max(0, x)));
-        int top = m + Math.round(Math.max(0, all.getHeight() - getHeight() - 2 * m) * Math.min(1, Math.max(0, y)));
-        if (p.gravity == (Gravity.TOP | Gravity.LEFT) && p.leftMargin == left && p.topMargin == top && p.rightMargin == 0) return;
-        p.gravity = Gravity.TOP | Gravity.LEFT;
-        p.leftMargin = left;
-        p.topMargin = top;
-        p.rightMargin = 0;
-        setLayoutParams(p);
-    }
-
-    /** Dragging moves the whole strip, anywhere. A tap without a drag does the button's own job, if it has one. */
     @SuppressLint("ClickableViewAccessibility")
-    private OnTouchListener mover(Runnable tap) {
-        return new OnTouchListener() {
-            float dx, dy, sx, sy;
-            boolean moved;
+    private View key(Cell b, String id) {
+        boolean hold = has(id, "hold");
+        if (latched.containsKey(id)) { latched.put(id, b); b.held = true; }
+        b.setOnTouchListener(new OnTouchListener() {
+            long at;
+            final Runnable again = new Runnable() {
+                @Override public void run() { press(id, false); press(id, true); b.postDelayed(this, 90); }
+            };
 
             @Override public boolean onTouch(View v, MotionEvent e) {
+                int a = e.getActionMasked();
+                if (a == MotionEvent.ACTION_DOWN) {
+                    at = SystemClock.uptimeMillis();
+                    b.look(true);
+                    if (!hold || !latched.containsKey(id)) press(id, true);
+                    if (REPEAT.contains(id)) b.postDelayed(again, 450);
+                } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                    b.removeCallbacks(again);
+                    // A quick tap keeps a modifier on until the next tap. Holding it works like a real key.
+                    boolean quick = a == MotionEvent.ACTION_UP && SystemClock.uptimeMillis() - at < HOLD_MS;
+                    if (hold && quick && !latched.containsKey(id)) { latched.put(id, b); return true; }
+                    latched.remove(id);
+                    press(id, false);
+                    b.look(false);
+                }
+                return true;
+            }
+        });
+        return b;
+    }
+
+    /** Drag the handle (or the folded tab) and let go near an edge: the strip moves there. A tap on the tab opens it. */
+    private OnTouchListener mover(Runnable tap) {
+        return new OnTouchListener() {
+            float sx, sy;
+            boolean moving;
+
+            @SuppressLint("ClickableViewAccessibility")
+            @Override public boolean onTouch(View v, MotionEvent e) {
                 switch (e.getActionMasked()) {
-                    case MotionEvent.ACTION_DOWN: {
-                        int[] me = new int[2];
-                        getLocationOnScreen(me);
-                        dx = e.getRawX() - me[0];
-                        dy = e.getRawY() - me[1];
+                    case MotionEvent.ACTION_DOWN:
                         sx = e.getRawX();
                         sy = e.getRawY();
-                        moved = false;
-                        v.setPressed(true);
+                        moving = false;
                         return true;
-                    }
-                    case MotionEvent.ACTION_MOVE: {
-                        if (!moved && Math.hypot(e.getRawX() - sx, e.getRawY() - sy) < ui.px(8)) return true;
-                        moved = true;
-                        v.setPressed(false);
+                    case MotionEvent.ACTION_MOVE:
+                        if (!moving && Math.hypot(e.getRawX() - sx, e.getRawY() - sy) < ui.px(8)) return true;
+                        moving = true;
+                        setTranslationX(e.getRawX() - sx);
+                        setTranslationY(e.getRawY() - sy);
+                        setElevation(ui.px(16));
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        setTranslationX(0);
+                        setTranslationY(0);
+                        setElevation(ui.px(8));
+                        if (!moving) { if (tap != null && e.getActionMasked() == MotionEvent.ACTION_UP) tap.run(); return true; }
                         View all = (View) getParent();
                         int[] o = new int[2];
                         all.getLocationOnScreen(o);
-                        int m = ui.px(6);
-                        x = Math.min(1, Math.max(0, (e.getRawX() - o[0] - dx - m) / Math.max(1, all.getWidth() - getWidth() - 2 * m)));
-                        y = Math.min(1, Math.max(0, (e.getRawY() - o[1] - dy - m) / Math.max(1, all.getHeight() - getHeight() - 2 * m)));
-                        place();
-                        return true;
-                    }
-                    case MotionEvent.ACTION_UP:
-                    case MotionEvent.ACTION_CANCEL:
-                        v.setPressed(false);
-                        if (moved) saved.edit().putFloat(name + "X", x).putFloat(name + "Y", y).apply();
-                        else if (tap != null && e.getActionMasked() == MotionEvent.ACTION_UP) tap.run();
+                        float x = e.getRawX() - o[0], y = e.getRawY() - o[1];
+                        float[] near = {x, all.getWidth() - x, y, all.getHeight() - y};
+                        int best = 0;
+                        for (int i = 1; i < 4; i++) if (near[i] < near[best]) best = i;
+                        setEdge(EDGES[best]);
                         return true;
                     default:
                         return true;
@@ -211,52 +392,8 @@ final class Bar extends LinearLayout {
         };
     }
 
-    private View grip() {
-        FrameLayout f = new FrameLayout(getContext());
-        View line = new View(getContext());
-        line.setBackground(ui.box(Ui.SOFT, 2, 0));
-        f.addView(line, across ? new FrameLayout.LayoutParams(ui.px(4), ui.px(28), Gravity.CENTER) : new FrameLayout.LayoutParams(ui.px(28), ui.px(4), Gravity.CENTER));
-        f.setContentDescription("Drag to move");
-        f.setOnTouchListener(mover(null));
-        return f;
-    }
-
-    private TextView button(String id) {
-        TextView b = ui.button(ACTIONS.get(id)[0], 13, null);
-        b.setMinHeight(0);
-        b.setPadding(0, 0, 0, 0);
-        boolean hold = has(id, "hold");
-        b.setOnTouchListener(new OnTouchListener() {
-            long at;
-            final Runnable again = new Runnable() {
-                @Override public void run() { key(id, false); key(id, true); b.postDelayed(this, 90); }
-            };
-
-            @SuppressLint("ClickableViewAccessibility")
-            @Override public boolean onTouch(View v, MotionEvent e) {
-                int a = e.getActionMasked();
-                if (a == MotionEvent.ACTION_DOWN) {
-                    at = SystemClock.uptimeMillis();
-                    ui.paint(b, Ui.GO, Ui.ON_GO);
-                    if (!hold || !latched.containsKey(id)) key(id, true);
-                    if (REPEAT.contains(id)) b.postDelayed(again, 450);
-                } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
-                    b.removeCallbacks(again);
-                    // A quick tap keeps a modifier on until the next tap. Holding it works like a real key.
-                    boolean quick = a == MotionEvent.ACTION_UP && SystemClock.uptimeMillis() - at < HOLD_MS;
-                    if (hold && quick && !latched.containsKey(id)) { latched.put(id, b); return true; }
-                    latched.remove(id);
-                    key(id, false);
-                    ui.paint(b, Ui.BUTTON, Ui.TEXT);
-                }
-                return true;
-            }
-        });
-        return b;
-    }
-
     void release() {
-        for (Map.Entry<String, TextView> e : latched.entrySet()) { key(e.getKey(), false); ui.paint(e.getValue(), Ui.BUTTON, Ui.TEXT); }
+        for (Map.Entry<String, Cell> e : latched.entrySet()) { press(e.getKey(), false); e.getValue().look(false); }
         latched.clear();
     }
 
